@@ -19,4 +19,4 @@ mistake needs a new version. The example is a module of its own and is not relea
 
 ## State of v0.1.0
 
-On 2027-01-01, points 2, 3, 4 and 7 were open, and the CI workflow had never run on GitHub.
+On 2027-01-01, points 2, 3, 4 and 7 were open.

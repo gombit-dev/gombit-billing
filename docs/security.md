@@ -61,6 +61,8 @@ does not make your application compliant with PCI DSS or any law.
 - Do not register Billing's tables in an admin interface. Use the commands.
 - Look at code that can read the live key before you give it the key. That includes
   generated code.
+- Build with the newest patch of Go. Billing also compiles with Go 1.26.10, but the HTTP
+  package of that version has known vulnerabilities, fixed in 1.26.12. Run `govulncheck`.
 - Turn on two-factor authentication in Stripe. Whoever controls the account can give anyone
   a subscription.
 

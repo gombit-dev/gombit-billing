@@ -13,8 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Do not set GOTOOLCHAIN here: setup-go would then install the oldest Go that go.mod allows
+# instead of its toolchain version.
 env:
-  GOTOOLCHAIN: local
   GOPROXY: https://proxy.golang.org|direct
   ATLAS_VERSION: v1.3.0
   ATLAS_SHA256: 10d7913e3dce43ab99b8d71534a4cbadaf11a16dc293adf3b91d10e83a0ac70b
