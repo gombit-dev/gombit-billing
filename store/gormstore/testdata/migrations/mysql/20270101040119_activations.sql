@@ -1,0 +1,2 @@
+-- Create "billing_activations" table
+CREATE TABLE `billing_activations` (`id` varchar(32) CHARSET ascii NOT NULL COLLATE ascii_bin, `namespace` varchar(200) CHARSET ascii NOT NULL COLLATE ascii_bin, `fingerprint` varchar(64) CHARSET ascii NOT NULL COLLATE ascii_bin, `verified` bool NOT NULL, `actor` varchar(128) CHARSET ascii NOT NULL COLLATE ascii_bin, `checked_at` bigint NOT NULL, PRIMARY KEY (`id`), INDEX `idx_billing_activations_latest` (`namespace`, `fingerprint`, `checked_at`)) CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci;

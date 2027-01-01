@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "default_plan": "free",
+  "plans": [
+    {"key": "free", "label": "Free", "features": [], "limits": {"projects": 3}},
+    {"key": "pro", "label": "Pro", "features": ["export"], "limits": {"projects": 100}}
+  ],
+  "offers": [
+    {
+      "key": "pro-monthly-usd-v1", "plan": "pro",
+      "amount_minor": 1900, "currency": "USD", "interval": "month",
+      "price_ref": "BILLING_PRICE_PRO_MONTHLY_USD_V1"
+    },
+    {
+      "key": "pro-annual-usd-v1", "plan": "pro",
+      "amount_minor": 19000, "currency": "USD", "interval": "year",
+      "price_ref": "BILLING_PRICE_PRO_ANNUAL_USD_V1"
+    }
+  ]
+}
