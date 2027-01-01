@@ -73,6 +73,10 @@ func (s *Store) Operations(ctx context.Context, state billing.OperationState, li
 	return operations, nil
 }
 
+// lapseNotice is how long a renewal may take before it counts as a problem. Access ends on
+// time anyway.
+const lapseNotice = 5 * time.Minute
+
 const (
 	isFailing     = "billing_subjects.sync_failures > 0"
 	isQuarantined = "billing_access.quarantined = ?"
@@ -90,10 +94,10 @@ func (s *Store) SubjectProblems(ctx context.Context, limit int) ([]billing.Subje
 	if limit < 1 {
 		return nil, invalid("the limit must be at least 1")
 	}
-	now := micros(s.clock.Now())
+	lapsedBefore := micros(s.clock.Now().Add(-lapseNotice))
 	var subjects []Subject
 	if err := s.subjectsWithAccess(ctx).
-		Where(isFailing+" OR "+isQuarantined+" OR "+hasLapsed, true, string(billing.ReasonActive), now).
+		Where(isFailing+" OR "+isQuarantined+" OR "+hasLapsed, true, string(billing.ReasonActive), lapsedBefore).
 		Order("billing_subjects.updated_at DESC, billing_subjects.id").Limit(limit).Find(&subjects).Error; err != nil {
 		return nil, classify("SubjectProblems", err)
 	}
@@ -116,7 +120,7 @@ func (s *Store) SubjectProblems(ctx context.Context, limit int) ([]billing.Subje
 			Subject: billing.SubjectRef{Kind: string(subject.Kind), ID: string(subject.ExternalID)},
 			Plan:    billing.PlanKey(row.PlanKey), Status: billing.SubscriptionStatus(row.Status),
 			Reason: billing.AccessReason(row.Reason), Quarantined: row.Quarantined,
-			Lapsed:   row.Reason == ASCII(billing.ReasonActive) && row.ValidUntil <= now,
+			Lapsed:   row.Reason == ASCII(billing.ReasonActive) && row.ValidUntil <= lapsedBefore,
 			Failures: subject.SyncFailures, ErrorCode: string(subject.SyncError), NextSync: subject.NextSyncAt.Time(),
 		}
 	}
@@ -126,6 +130,7 @@ func (s *Store) SubjectProblems(ctx context.Context, limit int) ([]billing.Subje
 // Health implements billing.Store.
 func (s *Store) Health(ctx context.Context) (billing.Health, error) {
 	db, now := s.db.WithContext(ctx), micros(s.clock.Now())
+	lapsedBefore := micros(s.clock.Now().Add(-lapseNotice))
 	var health billing.Health
 	for _, work := range []struct {
 		model  any
@@ -162,7 +167,7 @@ func (s *Store) Health(ctx context.Context) (billing.Health, error) {
 			Where("namespace = ? AND state = ?", s.namespace, string(billing.OperationQuarantined))},
 		{&health.FailingSubjects, s.subjectsWithAccess(ctx).Where(isFailing)},
 		{&health.QuarantinedSubjects, s.subjectsWithAccess(ctx).Where(isQuarantined, true)},
-		{&health.LapsedSubjects, s.subjectsWithAccess(ctx).Where(hasLapsed, string(billing.ReasonActive), now)},
+		{&health.LapsedSubjects, s.subjectsWithAccess(ctx).Where(hasLapsed, string(billing.ReasonActive), lapsedBefore)},
 	} {
 		var count int64
 		if err := number.query.Count(&count).Error; err != nil {

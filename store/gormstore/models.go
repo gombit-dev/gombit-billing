@@ -158,13 +158,13 @@ type Operation struct {
 // InboxEvent is a verified provider event. It holds references, not the payload.
 type InboxEvent struct {
 	ID             ASCII `gorm:"column:id;primaryKey;size:32;not null"`
-	Namespace      ASCII `gorm:"column:namespace;size:200;not null;uniqueIndex:idx_billing_inbox_event,priority:1;index:idx_billing_inbox_due,priority:1"`
+	Namespace      ASCII `gorm:"column:namespace;size:200;not null;uniqueIndex:idx_billing_inbox_event,priority:1;index:idx_billing_inbox_due,priority:1;index:idx_billing_inbox_state,priority:1"`
 	EventID        ASCII `gorm:"column:event_id;size:255;not null;uniqueIndex:idx_billing_inbox_event,priority:2"`
 	Type           ASCII `gorm:"column:type;size:100;not null"`
 	CustomerID     ASCII `gorm:"column:customer_id;size:255;not null"`
 	SubscriptionID ASCII `gorm:"column:subscription_id;size:255;not null"`
 	CheckoutID     ASCII `gorm:"column:checkout_id;size:255;not null"`
-	State          ASCII `gorm:"column:state;size:16;not null"` // pending, done or dead
+	State          ASCII `gorm:"column:state;size:16;not null;index:idx_billing_inbox_state,priority:2"` // pending, done or dead
 	LeaseColumns   `gorm:"embedded"`
 	Attempts       int    `gorm:"column:attempts;not null"`
 	DueAt          Micros `gorm:"column:due_at;not null;index:idx_billing_inbox_due,priority:2"`

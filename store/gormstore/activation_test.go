@@ -132,3 +132,25 @@ func TestService_ActivatesAgainstADatabase(t *testing.T) {
 		}
 	})
 }
+
+// A sold offer keeps its price: with another one, its subscribers would lose their plan.
+func TestActivate_SoldOfferWithAnotherPrice(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		bindings := must[*billing.Bindings](t)(billing.NewBindings(s.namespace, s.config.Bindings.Catalog(), []billing.OfferBinding{
+			{Offer: monthly, PriceID: "price_new"}, {Offer: annual, PriceID: "price_year"}, {Offer: retired, PriceID: "price_old"},
+		}))
+		setup := must[billing.ProviderSetup](t)(s.provider.Inspect(ctx, nil))
+		setup.Prices = []billing.ProviderPrice{
+			{ID: "price_new", Active: true, AmountMinor: 1900, Currency: "USD", Interval: billing.IntervalMonth},
+			{ID: "price_year", Active: true, AmountMinor: 19000, Currency: "USD", Interval: billing.IntervalYear},
+			{ID: "price_old", AmountMinor: 900, Currency: "USD", Interval: billing.IntervalMonth},
+		}
+		s.provider.SetSetup(setup)
+		changed := s.process(t, func(c *billing.Config) { c.Bindings = bindings })
+		for name, err := range map[string]error{"CheckSetup": changed.CheckSetup(ctx), "Activate": changed.Activate(ctx, "operator:7")} {
+			if !errors.Is(err, billing.ErrSetupMismatch) || !strings.Contains(err.Error(), "another price") {
+				t.Errorf("%s = %v, want a mismatch", name, err)
+			}
+		}
+	})
+}

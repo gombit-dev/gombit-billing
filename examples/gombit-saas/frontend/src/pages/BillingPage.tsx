@@ -11,6 +11,7 @@ type Status = components["schemas"]["BillingStatus"];
 
 const pollEvery = 2000;
 const pollFor = 60_000;
+const pollAfterPortal = 10_000;
 
 /**
  * The plans and the current one. Only the server knows the plan: coming back from Stripe
@@ -20,6 +21,7 @@ export function BillingPage() {
   const client = useApiClient();
   const [params, setParams] = useSearchParams();
   const returned = params.get("checkout");
+  const managed = params.has("portal");
   const [plans, setPlans] = useState<Plan[]>([]);
   const [status, setStatus] = useState<Status>();
   const [message, setMessage] = useState("");
@@ -57,20 +59,33 @@ export function BillingPage() {
       return;
     }
     setMessage("Your payment is being confirmed…");
-    const started = Date.now();
-    const timer = setInterval(() => {
-      refresh()
-        .then((now) => {
-          if (now?.reason === "active") {
-            done("Thank you! Your plan is active.");
-          } else if (Date.now() - started > pollFor) {
-            done("The payment is not confirmed yet. This page shows it as soon as it is; you do not have to pay again.");
-          }
-        })
-        .catch(() => undefined); // the next try may work
-    }, pollEvery);
-    return () => clearInterval(timer);
+    return poll(
+      pollFor,
+      async () => {
+        const active = (await refresh())?.reason === "active";
+        if (active) {
+          done("Thank you! Your plan is active.");
+        }
+        return active;
+      },
+      () => done("The payment is not confirmed yet. Load this page again in a few minutes; you do not have to pay again."),
+    );
   }, [returned, refresh, setParams]);
+
+  // What was changed in the Portal arrives a few seconds later.
+  useEffect(() => {
+    if (!managed) {
+      return;
+    }
+    return poll(
+      pollAfterPortal,
+      async () => {
+        await refresh();
+        return false;
+      },
+      () => setParams({}, { replace: true }),
+    );
+  }, [managed, refresh, setParams]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -160,9 +175,35 @@ export function BillingPage() {
   );
 }
 
+/**
+ * Repeats action until it returns true. Gives up after a while, also if every try fails.
+ * Returns a function that stops it.
+ */
+function poll(duration: number, action: () => Promise<boolean>, giveUp: () => void): () => void {
+  const end = Date.now() + duration;
+  let stopped = false;
+  let timer = setTimeout(next, pollEvery);
+  async function next() {
+    const finished = await action().catch(() => false); // the next try may work
+    if (stopped || finished) {
+      return;
+    }
+    if (Date.now() >= end) {
+      giveUp();
+    } else {
+      timer = setTimeout(next, pollEvery);
+    }
+  }
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 function price(offer: Offer): string {
-  const format = new Intl.NumberFormat(undefined, { style: "currency", currency: offer.currency });
-  return format.format(offer.amount_minor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: offer.currency }).format(
+    offer.amount_minor / 10 ** offer.minor_digits,
+  );
 }
 
 function text(err: unknown): string {

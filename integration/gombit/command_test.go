@@ -176,7 +176,7 @@ func TestCommand_Repairs(t *testing.T) {
 	o.provider.SetSubscriptions(checkout.CustomerID, paid)
 	o.want("reconcile --subject user:1", "user:1: plan free")
 	o.want("subjects", "user:1", "quarantined")
-	o.fails("doctor", "PROBLEM 1 subjects with subscriptions that Billing does not understand; see `gombit billing subjects`")
+	o.fails("doctor", "namespace stripe/acct_1/test/shop", "PROBLEM 1 subjects with subscriptions that Billing does not understand; see `gombit billing subjects`")
 
 	o.clock.Advance(time.Minute)
 	paid.Items[0].PriceID = "price_month"
@@ -190,7 +190,7 @@ func TestCommand_Repairs(t *testing.T) {
 	o.fails("reconcile --all --subject user:1", "subject", "all")
 	o.want("reconcile --all", "1 subjects are due")
 	o.fails("reconcile --subject user:1 --actor no/slashes", "actor")
-	o.want("reconcile --subject user:2", "user:2: plan free, status none") // never bought anything
+	o.want("reconcile --subject user:2", "user:2 has never started a checkout, so Stripe was not asked")
 
 	// An event that failed until Billing gave up.
 	if _, err := service.Receive(ctx, billing.Event{ID: "evt_1", Type: "invoice.paid", CustomerID: checkout.CustomerID}); err != nil {
@@ -206,6 +206,8 @@ func TestCommand_Repairs(t *testing.T) {
 	o.want("events list --state dead", "evt_1", "unavailable")
 	o.want("events list --limit 1", "EVENT")
 	o.fails("events list --limit 0", "limit")
+	o.fails("events list --state daed", "no event has the state")
+	o.fails("operations list --state quarantine", "no operation has the state")
 	o.fails("doctor", "PROBLEM 1 events that Billing gave up; see `gombit billing events list --state dead`")
 	o.want("events retry evt_1")
 	if out := o.want("events list --state dead"); strings.Contains(out, "evt_1") {
@@ -217,6 +219,14 @@ func TestCommand_Repairs(t *testing.T) {
 	// Nobody does the work.
 	o.clock.Advance(20 * time.Minute)
 	o.fails("doctor", "PROBLEM background work", "is the application running?")
+
+	// Stripe is away, until paid access ends.
+	o.provider.Fail(billingtest.OpSubscriptions, billingtest.Fault{Kind: billing.ProviderUnavailable})
+	o.fails("reconcile --subject user:1", "unavailable")
+	o.fails("doctor", "PROBLEM 1 subjects that could not be reconciled", "ok      0 subjects that lost a paid plan")
+	o.clock.Advance(25 * time.Hour)
+	o.fails("doctor", "PROBLEM 1 subjects that lost a paid plan")
+	o.want("subjects", "lapsed,failing")
 }
 
 // Nothing works on checkouts while sales are closed, and nobody is to blame for that.

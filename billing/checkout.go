@@ -46,6 +46,7 @@ const (
 	codeUnknownCustomer   = "customer_quarantined"
 	codeUnboundPrice      = "price_not_bound"
 	codeBusy              = "subject_busy"
+	codeInvalid           = "invalid_result"
 	codeStore             = "store_unavailable"
 )
 
@@ -89,12 +90,8 @@ func (s *Service) Checkout(ctx context.Context, purchase Purchase) (CheckoutSess
 	if err := purchase.Subject.Validate(); err != nil {
 		return CheckoutSession{}, err
 	}
-	offer, ok := s.bindings.catalog.Offer(purchase.Offer)
-	if !ok {
-		return CheckoutSession{}, ErrUnknownOffer
-	}
-	if offer.Archived {
-		return CheckoutSession{}, ErrOfferArchived
+	if _, err := s.bindings.catalog.PurchasableOffer(purchase.Offer); err != nil {
+		return CheckoutSession{}, err
 	}
 	if err := s.CheckActivation(ctx); err != nil {
 		return CheckoutSession{}, err
@@ -142,21 +139,36 @@ func (s *Service) Checkout(ctx context.Context, purchase Purchase) (CheckoutSess
 // The error joins the failures, each with its operation. They are tried again later,
 // except for a checkout that the provider rejected, and for ErrQuarantined, which
 // needs an operator.
+//
+// Several processes share the work: what another one has done meanwhile is left out.
 func (s *Service) RecoverOperations(ctx context.Context, limit int) (int, error) {
+	worked, _, err := s.recoverOperations(ctx, limit)
+	return worked, err
+}
+
+// recoverOperations also reports whether there may be more than limit.
+func (s *Service) recoverOperations(ctx context.Context, limit int) (worked int, more bool, err error) {
 	if err := s.CheckActivation(ctx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	due, err := s.store.DueOperations(ctx, limit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	worked := 0
 	var failures []error
 	for _, id := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		operation, _, err := s.advance(ctx, id)
+		// Claiming counts as an attempt, so look first. Another process can still finish it
+		// in between, which costs a call and nothing else.
+		operation, err := s.store.Operation(ctx, id)
+		if err == nil && (operation.DueAt.IsZero() || operation.DueAt.After(s.clock.Now())) {
+			continue
+		}
+		if err == nil {
+			operation, _, err = s.advance(ctx, id)
+		}
 		if errors.Is(err, ErrLeaseHeld) {
 			continue
 		}
@@ -170,7 +182,7 @@ func (s *Service) RecoverOperations(ctx context.Context, limit int) (int, error)
 			break
 		}
 	}
-	return worked, errors.Join(failures...)
+	return worked, worked > 0 && len(due) == limit, errors.Join(failures...)
 }
 
 // advance takes an operation as far as it gets now. It returns no error only for a
@@ -383,7 +395,7 @@ func (s *Service) advanceCheckout(ctx context.Context, lease OperationLease) out
 	if err != nil {
 		return s.refused(lease, err)
 	}
-	access, err := Policy{}.Evaluate(s.bindings, Observation{
+	access, err := Evaluate(s.bindings, Observation{
 		Namespace: s.bindings.namespace, CustomerID: customerID, ObservedAt: observedAt, Subscriptions: subscriptions,
 	})
 	switch {
@@ -465,6 +477,8 @@ func codeOf(err error) string {
 			return codeConflict
 		case errors.Is(err, ErrSetupMismatch):
 			return codeUnboundPrice
+		case errors.Is(err, ErrInvalidObservation), errors.Is(err, ErrInvalidRequest):
+			return codeInvalid // a clock that went back, or a bug
 		}
 		return codeStore
 	}

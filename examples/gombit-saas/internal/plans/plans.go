@@ -22,7 +22,8 @@ var catalog []byte
 // Config returns the catalog and this application's name in Billing's tables.
 func Config() (gombit.Config, error) {
 	parsed, err := billing.ParseCatalog(catalog)
-	return gombit.Config{Catalog: parsed, App: "saas"}, err
+	// The billing page looks for changes for a while when it sees "portal".
+	return gombit.Config{Catalog: parsed, App: "saas", PortalReturnPath: "/billing?portal=done"}, err
 }
 
 // Open configures Billing from the environment, for the server and for the commands.

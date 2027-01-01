@@ -77,6 +77,10 @@ export BILLING_STRIPE_SECRET_KEY="sk_""test_abcdefghijklmnop" BILLING_STRIPE_POR
 export BILLING_STRIPE_WEBHOOK_SECRET="whsec_""examplesecretexamplesecret"
 export BILLING_PRICE_PRO_MONTHLY_USD_V1=price_month BILLING_PRICE_PRO_ANNUAL_USD_V1=price_year
 start
+for _ in $(seq 50); do # written by the background work
+  if grep -q "gombit billing activate" "$work/server.log"; then break; fi
+  sleep 0.1
+done
 grep -q "gombit billing activate" "$work/server.log" || fail "no warning that nothing can be sold"
 version="$(sed -n 's/^.*APIVersion .*string = "\(.*\)"$/\1/p' "$(go list -m -f '{{.Dir}}' github.com/stripe/stripe-go/v87)/api_version.go")"
 [[ -n "$version" ]] || fail "the API version of stripe-go was not found"

@@ -38,7 +38,8 @@ Checks are only added, so the table also says who activated what and when.
 `ErrNotActivated`. Access that customers already have does not change.
 
 **A sold offer cannot be forgotten.** Activation fails if an offer that was recorded
-before is missing from the catalog, because its subscribers would lose access.
+before is missing from the catalog or has another price, because its subscribers would
+lose access.
 
 Activation describes one moment. Somebody can change the Portal in the Stripe
 Dashboard the next minute, and Billing notices at the next activation. The access
@@ -52,7 +53,10 @@ policy still refuses a subscription it does not understand.
 | Switching plans | off, or only to prices of offers on sale | access would end after a switch to an unknown price |
 | Proration | `always_invoice` | access follows a switch at once, and the difference would be charged later or never |
 | Quantity, promotion codes, pausing, keeping a trial | off | the policy gives Free to such subscriptions, or the price is not the offer's |
-| Payment method update | off, or with a payment method configuration that offers only cards | a customer could switch to a method that Billing does not accept |
+| Payment method update | off, or with a payment method configuration that offers only cards | a customer could switch to a method that Billing does not accept. If it is off, nobody can replace an expired card, so turn it on |
+
+Stripe's retention offers are not part of this configuration, so Billing cannot check them.
+The [operations guide](../operations.md#before-the-first-sale) says to keep them off.
 
 Apple Pay, Google Pay and Cartes Bancaires count as cards. Link does not. A payment
 method that this version does not know is refused.
@@ -61,6 +65,7 @@ method that this version does not know is refused.
 
 | Result | Writes | Reads |
 | --- | --- | --- |
+| No connection, and nothing was sent | unavailable | unavailable |
 | No answer, 5xx, 409, 424, an answer that makes no sense | ambiguous | unavailable |
 | Key reused with other parameters | ambiguous | – |
 | 429 | rate limited | rate limited |
@@ -68,6 +73,10 @@ method that this version does not know is refused.
 | An object of the other mode | ambiguous | misconfigured |
 | 404 | rejected | not found |
 | Other 4xx | rejected | rejected |
+
+A failed connection alone does not prove that nothing was sent. Go's HTTP client repeats a
+request with an idempotency key by itself if an old connection breaks, so the adapter also looks
+whether anything was written.
 
 A reused key is ambiguous because the first request may have succeeded. Errors keep
 Stripe's code and never its message.
@@ -83,9 +92,10 @@ The SDK's retries, telemetry and logging are off: the caller has to record every
 attempt, and the SDK logs messages that can contain personal data. Redirects are not
 followed. A request ends after 20 seconds.
 
-**Checkout sends every setting that would otherwise follow the account**: cards only,
+**Checkout sends the settings that would otherwise follow the account**: cards only,
 Link hidden, no local currencies, no promotion codes, and a payment method is always
-collected.
+collected. Managed Payments is not among them: whether it needs to be turned off is
+[still open](../release.md#what-the-first-sandbox-run-has-to-settle).
 
 **Amounts convert through an explicit table** of the currencies Stripe lists. An
 unknown currency, or an amount that has no exact ISO 4217 value, fails activation.

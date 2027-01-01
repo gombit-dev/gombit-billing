@@ -48,6 +48,10 @@ func (c call) ready(ctx context.Context) error {
 // failed classifies an error of the SDK. It keeps only the error code: messages can
 // repeat what was sent.
 func (c call) failed(err error) error {
+	var unsent *notSentError
+	if errors.As(err, &unsent) {
+		return c.fail(billing.ProviderUnavailable, "not_sent")
+	}
 	var answer *stripe.Error
 	if !errors.As(err, &answer) {
 		return c.unknown("") // no answer, or not one from Stripe's API

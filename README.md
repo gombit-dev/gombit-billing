@@ -71,10 +71,15 @@ Add the operator commands to your `cmd/gombit` with
 that calls `gombit.Open`. Then:
 
 ```sh
-gombit billing activate          # after the first deployment, and after changing prices or keys
+gombit billing activate          # after the first deployment, and after changing offers or keys
 gombit billing doctor --online   # fails if something needs a look: run it regularly
 gombit billing --help
 ```
+
+Here, `gombit` is your `cmd/gombit` and not the installed tool. Create the tables with its
+`db makemigrations` and the models [listed below](#storage); without them, `/billing/status` answers 503. If the
+application has an `AutoMigrate` function, add the models there too, as
+[the example](examples/gombit-saas/internal/platform/database.go) does.
 
 Read the [operations guide](docs/operations.md) before you sell anything, and
 [security](docs/security.md) for what Billing leaves to you.
@@ -181,9 +186,11 @@ err := service.Activate(ctx, "operator:42")
 
 It compares the account, every price and the Portal settings with your catalog and
 reports every difference. Until it succeeds, `service.Checkout` and
-`service.Portal` return `billing.ErrNotActivated`. **Activate again after changing an offer's terms, a price
-ID, the Stripe key or the Portal configuration**; customers cannot subscribe or
-open the Portal before that. Labels, features and limits can change freely.
+`service.Portal` return `billing.ErrNotActivated`. **Activate again after adding or archiving an
+offer, or changing the Stripe key or the Portal configuration**; customers cannot subscribe or
+open the Portal before that. Labels, features and limits can change freely. **The terms and the
+price ID of an offer that was sold can never change**: add an offer with a new key
+([how](docs/operations.md#change-a-price-a-key-or-a-secret)).
 
 The Portal must let customers cancel at the end of the period. Switching plans,
 if it is on, must be limited to prices in your catalog and invoice the difference at
@@ -217,7 +224,7 @@ customer to the Portal. Coming back to the success page proves nothing about the
 
 ### Webhook and background work
 
-Create a webhook endpoint in the Stripe account with the API version
+Create a webhook endpoint in the Stripe account with the Snapshot payload, the API version
 `2026-12-16.endive` and the events that `stripe.EventTypes()` returns: `invoice.paid`,
 `invoice.payment_failed`, and these of `checkout.session` (`completed`, `expired`,
 `async_payment_succeeded`, `async_payment_failed`) and `customer.subscription`
@@ -286,8 +293,8 @@ Billing has seen the new period. Do not delete data when a plan ends.
 
 ## Development
 
-`make check` runs everything CI runs. `make test` alone needs only Go and tests the
-store on SQLite. `make test-integration` adds PostgreSQL, MySQL and stripe-mock in
+`make check` runs the checks of CI. `make test` alone needs Go and a C compiler, which
+the SQLite driver of the tests uses. `make test-integration` adds PostgreSQL, MySQL and stripe-mock in
 throwaway Docker containers and compares the test migrations with the models, which
 needs [Atlas](https://atlasgo.io). `make test-example` builds and runs the example, and
 needs Atlas and Node.js. After changing a model, run

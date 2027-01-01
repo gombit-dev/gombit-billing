@@ -84,7 +84,11 @@ type Release struct {
 // Events returns up to limit events in the given state, or in any if it is empty. The
 // latest comes first.
 func (s *Service) Events(ctx context.Context, state EventState, limit int) ([]EventRecord, error) {
-	return s.store.Events(ctx, state, limit)
+	switch state {
+	case "", EventPending, EventDone, EventDead:
+		return s.store.Events(ctx, state, limit)
+	}
+	return nil, fmt.Errorf("%w: no event has the state %q", ErrInvalidRequest, state)
 }
 
 // RetryEvent makes a dead event pending again. Like any other, it only leads to another
@@ -99,7 +103,11 @@ func (s *Service) RetryEvent(ctx context.Context, eventID, actor string) error {
 // Operations returns up to limit operations in the given state, or in any if it is
 // empty. The latest comes first.
 func (s *Service) Operations(ctx context.Context, state OperationState, limit int) ([]Operation, error) {
-	return s.store.Operations(ctx, state, limit)
+	switch state {
+	case "", OperationPending, OperationOpen, OperationQuarantined, OperationSucceeded, OperationExpired, OperationFailed:
+		return s.store.Operations(ctx, state, limit)
+	}
+	return nil, fmt.Errorf("%w: no operation has the state %q", ErrInvalidRequest, state)
 }
 
 // Operation returns one operation, or ErrNotFound.

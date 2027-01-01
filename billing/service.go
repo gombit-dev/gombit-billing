@@ -64,6 +64,9 @@ func New(config Config) (*Service, error) {
 // activation of the same configuration. An outage does not. Existing subscribers
 // keep their access either way. ErrNotActivated means that a later check counts.
 func (s *Service) Activate(ctx context.Context, actor string) error {
+	if err := ValidateActor(actor); err != nil {
+		return err
+	}
 	checkedAt := s.clock.Now()
 	mismatch, err := s.compareSetup(ctx)
 	if err != nil {
@@ -119,13 +122,15 @@ func (s *Service) compareSetup(ctx context.Context) (mismatch, err error) {
 	return s.bindings.Verify(setup), nil
 }
 
-// verifySold checks that no offer was forgotten that has been recorded before. Its
-// subscribers would lose their access.
+// verifySold checks that every offer recorded before is still there with the same price.
+// Otherwise its subscribers would lose their access.
 func (b *Bindings) verifySold(sold []OfferBinding) error {
 	var found problems
 	for _, binding := range sold {
-		if _, ok := b.prices[binding.Offer]; !ok {
+		if id, ok := b.prices[binding.Offer]; !ok {
 			found.add(CodeMissingBinding, string(binding.Offer), "was on sale before; keep it in the catalog as archived, with its price")
+		} else if id != binding.PriceID {
+			found.add(CodePriceMismatch, string(binding.Offer), "was on sale with another price; restore its price, and add an offer with a new key for the new one")
 		}
 	}
 	return found.err(ErrSetupMismatch)

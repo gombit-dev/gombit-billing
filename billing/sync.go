@@ -62,7 +62,10 @@ func (s *Service) Receive(ctx context.Context, event Event) (bool, error) {
 //
 // The actor is recorded if the access changes. Empty means "system".
 func (s *Service) Reconcile(ctx context.Context, subject SubjectRef, actor string) error {
-	return tryAgain(s.sync(ctx, subject, nil, actor))
+	if err := ValidateActor(actor); err != nil {
+		return err
+	}
+	return tryAgain(s.sync(ctx, subject, reason{actor: actor}))
 }
 
 // ReconcileAll makes everyone due who has ever started a checkout, also those without a
@@ -75,19 +78,26 @@ func (s *Service) ReconcileAll(ctx context.Context) (int, error) { return s.stor
 // times a day and right after the end of their period, anyone whose checkout was just
 // paid, and those whose last attempt failed. It returns how many it worked on. The error
 // joins the failures, which are tried again later.
+//
+// Several processes share the work: what another one has done meanwhile is left out.
 func (s *Service) ReconcileDue(ctx context.Context, limit int) (int, error) {
+	worked, _, err := s.reconcileDue(ctx, limit)
+	return worked, err
+}
+
+// reconcileDue also reports whether there may be more than limit.
+func (s *Service) reconcileDue(ctx context.Context, limit int) (worked int, more bool, err error) {
 	due, err := s.store.DueSubjects(ctx, limit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	worked := 0
 	var failures []error
 	for _, subject := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		err := s.sync(ctx, subject, nil, "")
-		if isBusy(err) {
+		err := s.sync(ctx, subject, reason{due: true})
+		if isBusy(err) || errors.Is(err, errNotDue) {
 			continue
 		}
 		worked++
@@ -98,7 +108,7 @@ func (s *Service) ReconcileDue(ctx context.Context, limit int) (int, error) {
 			break
 		}
 	}
-	return worked, errors.Join(failures...)
+	return worked, worked > 0 && len(due) == limit, errors.Join(failures...)
 }
 
 // ProcessEvents works on up to limit events that Receive has recorded. Each one makes it
@@ -138,7 +148,7 @@ func (s *Service) process(ctx context.Context, lease EventLease) error {
 		if lease.Event.CheckoutID != "" {
 			s.refreshCheckout(ctx, subject, lease.Event.CheckoutID)
 		}
-		err = s.sync(ctx, subject, &lease, "")
+		err = s.sync(ctx, subject, reason{event: &lease})
 	}
 	if err == nil {
 		return nil
@@ -195,11 +205,20 @@ func (s *Service) refreshCheckout(ctx context.Context, subject SubjectRef, check
 	}
 }
 
+// reason is why a subject is reconciled.
+type reason struct {
+	event *EventLease // it is finished together with the subject
+	actor string      // who asked for it
+	due   bool        // its time has come, unless another process was faster
+}
+
+var errNotDue = errors.New("billing: another process has done it")
+
 // sync is the only way to change a subject's access: claim it, ask the provider, and
-// apply the answer together with the event that led here, if any.
-func (s *Service) sync(ctx context.Context, subject SubjectRef, event *EventLease, actor string) error {
+// apply the answer.
+func (s *Service) sync(ctx context.Context, subject SubjectRef, why reason) error {
 	customerID, err := s.store.Customer(ctx, subject)
-	if errors.Is(err, ErrNotFound) && event == nil {
+	if errors.Is(err, ErrNotFound) && why.event == nil {
 		return nil
 	}
 	if err != nil {
@@ -209,19 +228,24 @@ func (s *Service) sync(ctx context.Context, subject SubjectRef, event *EventLeas
 	if err != nil {
 		return err
 	}
-	projection, err := s.observe(ctx, subject, customerID)
+	var projection Projection
+	if why.due && (lease.NextSync.IsZero() || lease.NextSync.After(s.clock.Now())) {
+		err = errNotDue
+	} else {
+		projection, err = s.observe(ctx, subject, customerID)
+	}
 
 	stopping := ctx.Err() != nil
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	defer cancel()
 	if err == nil {
-		projection.Event, projection.Actor = event, actor
+		projection.Event, projection.Actor = why.event, why.actor
 		if err = s.store.Apply(ctx, lease, projection); err == nil {
 			return nil
 		}
 	}
 	var result SubjectResult
-	if !stopping && !isBusy(err) {
+	if !stopping && !isBusy(err) && !errors.Is(err, errNotDue) {
 		result = SubjectResult{
 			RetryAt: s.clock.Now().Add(backoff(subject.String(), lease.Failures+1)), ErrorCode: codeOf(err),
 		}
@@ -240,7 +264,7 @@ func (s *Service) observe(ctx context.Context, subject SubjectRef, customerID st
 	if err != nil {
 		return Projection{}, err
 	}
-	access, err := Policy{}.Evaluate(s.bindings, Observation{
+	access, err := Evaluate(s.bindings, Observation{
 		Namespace: s.bindings.namespace, CustomerID: customerID, ObservedAt: observedAt, Subscriptions: list,
 	})
 	if err != nil {

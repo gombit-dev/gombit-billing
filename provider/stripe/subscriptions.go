@@ -82,13 +82,16 @@ func normalize(s *stripe.Subscription) billing.Subscription {
 
 // paymentMethod returns what Stripe charges for the next invoice. The first of these
 // that is set decides: the subscription's method, its legacy source, and the
-// customer's method. Legacy sources are never created here and count as unknown.
+// customer's method. Legacy sources are never created here and count as unknown, and so
+// does a method that the answer does not describe.
 func paymentMethod(s *stripe.Subscription) billing.PaymentMethod {
 	method := s.DefaultPaymentMethod
 	if method == nil && s.DefaultSource == nil && s.Customer != nil && s.Customer.InvoiceSettings != nil {
 		method = s.Customer.InvoiceSettings.DefaultPaymentMethod
 	}
 	switch {
+	case method == nil && s.DefaultSource == nil && s.Customer != nil && s.Customer.InvoiceSettings != nil && s.Customer.DefaultSource == nil:
+		return billing.PaymentNone
 	case method == nil || method.Type == "":
 		return ""
 	case method.Type == stripe.PaymentMethodTypeCard:

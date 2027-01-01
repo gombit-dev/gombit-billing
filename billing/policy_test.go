@@ -26,7 +26,7 @@ func observe(subscriptions ...billing.Subscription) billing.Observation {
 
 func evaluate(t *testing.T, observation billing.Observation) billing.Access {
 	t.Helper()
-	access, err := billing.Policy{}.Evaluate(mustBindings(t), observation)
+	access, err := billing.Evaluate(mustBindings(t), observation)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
@@ -146,21 +146,19 @@ func TestEvaluate_ValidUntil(t *testing.T) {
 		name                    string
 		periodEnd, cancelAt     time.Time
 		cancelAtPeriodEnd       bool
-		maxAge                  time.Duration
 		paidThrough, validUntil time.Time
 	}{
-		{"period end after the maximum age", later, time.Time{}, false, 0, later, observedAt.Add(24 * time.Hour)},
-		{"period end before the maximum age", soon, time.Time{}, false, 0, soon, soon},
-		{"cancel at period end keeps the period", soon, time.Time{}, true, 0, soon, soon},
-		{"cancellation date before period end", later, soon, false, 0, soon, soon},
-		{"cancellation date after period end", soon, later, false, 0, soon, soon},
-		{"shorter maximum age", later, time.Time{}, false, time.Minute, later, observedAt.Add(time.Minute)},
+		{"period end after the maximum age", later, time.Time{}, false, later, observedAt.Add(24 * time.Hour)},
+		{"period end before the maximum age", soon, time.Time{}, false, soon, soon},
+		{"cancel at period end keeps the period", soon, time.Time{}, true, soon, soon},
+		{"cancellation date before period end", later, soon, false, soon, soon},
+		{"cancellation date after period end", soon, later, false, soon, soon},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := eligible()
 			s.Items[0].PeriodEnd, s.CancelAt, s.CancelAtPeriodEnd = tt.periodEnd, tt.cancelAt, tt.cancelAtPeriodEnd
-			access, err := billing.Policy{MaxAge: tt.maxAge}.Evaluate(mustBindings(t), observe(s))
+			access, err := billing.Evaluate(mustBindings(t), observe(s))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -179,12 +177,12 @@ func TestEvaluate_ValidUntil(t *testing.T) {
 func TestEvaluate_RefusesUnusableObservations(t *testing.T) {
 	partial := observe()
 	partial.Subscriptions.Complete = false
-	if _, err := (billing.Policy{}).Evaluate(mustBindings(t), partial); !errors.Is(err, billing.ErrUnavailable) {
+	if _, err := billing.Evaluate(mustBindings(t), partial); !errors.Is(err, billing.ErrUnavailable) {
 		t.Errorf("partial list: error = %v, want ErrUnavailable", err)
 	}
 	foreign := observe(eligible())
 	foreign.Namespace.Account = "acct_2"
-	if _, err := (billing.Policy{}).Evaluate(mustBindings(t), foreign); !errors.Is(err, billing.ErrNamespaceMismatch) {
+	if _, err := billing.Evaluate(mustBindings(t), foreign); !errors.Is(err, billing.ErrNamespaceMismatch) {
 		t.Errorf("other account: error = %v, want ErrNamespaceMismatch", err)
 	}
 	for name, change := range map[string]func(*billing.Observation){
@@ -193,20 +191,37 @@ func TestEvaluate_RefusesUnusableObservations(t *testing.T) {
 	} {
 		broken := observe()
 		change(&broken)
-		if _, err := (billing.Policy{}).Evaluate(mustBindings(t), broken); !errors.Is(err, billing.ErrInvalidObservation) {
+		if _, err := billing.Evaluate(mustBindings(t), broken); !errors.Is(err, billing.ErrInvalidObservation) {
 			t.Errorf("%s: error = %v, want ErrInvalidObservation", name, err)
 		}
 	}
-	if _, err := (billing.Policy{}).Evaluate(nil, observe()); !errors.Is(err, billing.ErrInvalidBindings) {
+	if _, err := billing.Evaluate(nil, observe()); !errors.Is(err, billing.ErrInvalidBindings) {
 		t.Errorf("no bindings: error = %v, want ErrInvalidBindings", err)
 	}
 }
 
-func TestPolicy_MaxAgeCanOnlyBeShortened(t *testing.T) {
-	for _, age := range []time.Duration{-time.Second, billing.MaxAccessAge + 1} {
-		if _, err := (billing.Policy{MaxAge: age}).Evaluate(mustBindings(t), observe()); !errors.Is(err, billing.ErrInvalidPolicy) {
-			t.Errorf("MaxAge %v: error = %v, want ErrInvalidPolicy", age, err)
-		}
+// The card may go once nothing will be charged any more. What is paid stays.
+func TestEvaluate_RemovedCard(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*billing.Subscription)
+		paid   bool
+	}{
+		"renews":                          {func(*billing.Subscription) {}, false},
+		"ends with the period":            {func(s *billing.Subscription) { s.CancelAtPeriodEnd = true }, true},
+		"ends on the period's last day":   {func(s *billing.Subscription) { s.CancelAt = periodEnd }, true},
+		"ends after another renewal":      {func(s *billing.Subscription) { s.CancelAt = periodEnd.Add(time.Second) }, false},
+		"ends, but is not paid by a card": {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Payment = true, billing.PaymentOther }, false},
+		"ends, but the method is unknown": {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Payment = true, "" }, false},
+		"was to end, but is past due":     {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Status = true, billing.StatusPastDue }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := eligible()
+			s.Payment = billing.PaymentNone
+			test.change(&s)
+			if access := evaluate(t, observe(s)); (access.Plan == "pro") != test.paid || access.PaidThrough.After(periodEnd) {
+				t.Errorf("access = %+v, want paid = %t", access, test.paid)
+			}
+		})
 	}
 }
 
@@ -232,7 +247,7 @@ func TestEvaluate_PaidAccessNeedsEveryFact(t *testing.T) {
 				apply(&s)
 			}
 		}
-		access, err := billing.Policy{}.Evaluate(bindings, observe(s))
+		access, err := billing.Evaluate(bindings, observe(s))
 		if err != nil {
 			t.Fatal(err)
 		}

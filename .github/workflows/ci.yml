@@ -26,25 +26,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
       - run: make fmt-check
       - run: make vet
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.12.2
           install-only: true
       - run: make lint
       - run: make test
       - run: make race
-      - run: go mod tidy -diff && go mod verify
-      - run: go mod tidy -diff
-        working-directory: examples/gombit-saas
-      # The library needs no C compiler, whatever the application's database is.
-      - run: CGO_ENABLED=0 go build ./...
+      - run: make tidy-check
 
   integration:
     name: Databases and stripe-mock (${{ matrix.name }})
@@ -62,8 +58,8 @@ jobs:
       BILLING_TEST_POSTGRES_IMAGE: ${{ matrix.postgres }}
       BILLING_TEST_MYSQL_IMAGE: ${{ matrix.mysql }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
           cache: true
@@ -74,20 +70,18 @@ jobs:
           sudo install "$RUNNER_TEMP/atlas" /usr/local/bin/atlas
       # A missing database, stripe-mock or Atlas fails this job. Nothing is skipped.
       - run: make test-integration
-      - run: go mod tidy -diff && go vet ./...
-        working-directory: internal/atlas
 
   example:
     name: Gombit example
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Install Atlas
@@ -102,12 +96,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
       - run: make vuln
 
   # The one check to require in the branch protection. It fails if any job failed, was

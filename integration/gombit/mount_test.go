@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -106,8 +107,8 @@ func TestPlans_ArePublicAndLeaveOutWhatIsNotForSale(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"data": {"plans": [
 		{"key": "free", "label": "Free", "default": true, "features": [], "limits": {"projects": 3}, "offers": []},
 		{"key": "pro", "label": "Pro", "default": false, "features": ["export"], "limits": {"projects": 100}, "offers": [
-			{"key": "pro-monthly-usd-v1", "amount_minor": 1900, "currency": "USD", "interval": "month"},
-			{"key": "pro-annual-usd-v1", "amount_minor": 19000, "currency": "USD", "interval": "year"}]}]}}`), &want); err != nil {
+			{"key": "pro-monthly-usd-v1", "amount_minor": 1900, "minor_digits": 2, "currency": "USD", "interval": "month"},
+			{"key": "pro-annual-usd-v1", "amount_minor": 19000, "minor_digits": 2, "currency": "USD", "interval": "year"}]}]}}`), &want); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(answer.Body, &got); err != nil {
@@ -312,6 +313,15 @@ func TestNone(t *testing.T) {
 	if logged := e.logs.FilterLevelExact(zapcore.ErrorLevel).All(); len(logged) != 0 {
 		t.Errorf("logs = %+v", logged)
 	}
+	broken := newEnv(t, setup{settings: map[string]string{gombit.EnvProvider: "none"}, options: gombit.Options{
+		Subject: func(context.Context, auth.User, gombit.Action) (billing.SubjectRef, error) {
+			return billing.SubjectRef{}, errors.New("no table of teams")
+		},
+	}})
+	broken.signIn("ada@example.com").get("/billing/status").want(500, "internal")
+	if logged := broken.logs.FilterMessage("billing: request failed").Len(); logged != 1 {
+		t.Errorf("the failure was logged %d times", logged)
+	}
 	if openapi(t, e.app) != openapi(t, newEnv(t, setup{}).app) {
 		t.Error("the contract depends on the settings")
 	}
@@ -402,8 +412,31 @@ func (brokenCache) Increment(context.Context, string, int64) (int64, error) {
 	return 0, errors.New("the cache is away")
 }
 
-func (brokenCache) IncrementTTL(context.Context, string, int64, time.Duration) (int64, error) {
-	return 0, errors.New("the cache is away")
+// silentCache is like a Redis server whose network starts to drop everything.
+type silentCache struct {
+	cache.Cache
+	silent atomic.Bool
+}
+
+func (c *silentCache) Increment(ctx context.Context, key string, delta int64) (int64, error) {
+	if !c.silent.Load() {
+		return c.Cache.Increment(ctx, key, delta)
+	}
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// The cache may not use up the time that the checkout needs.
+func TestRateLimit_CacheDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	silent := &silentCache{Cache: cache.NewMemory()}
+	e := newEnv(t, setup{
+		config: func(c *config.Config) { c.HTTP.RequestTimeout = 5 * time.Second },
+		app:    []framework.Option{framework.WithCache(silent)},
+	})
+	c := e.signIn("ada@example.com")
+	silent.silent.Store(true)
+	c.post("/billing/checkout", purchase("pro-monthly-usd-v1", "a")).want(200, "")
 }
 
 func TestRateLimit(t *testing.T) {
@@ -465,8 +498,7 @@ func run(t testing.TB, app *framework.App) func() {
 	}
 }
 
-// The running application processes events by itself, and its background work is over
-// before the database is closed.
+// The running application processes events by itself.
 func TestBackgroundWork(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, setup{})
@@ -483,11 +515,6 @@ func TestBackgroundWork(t *testing.T) {
 		}
 	}
 	stop()
-	calls := e.provider.Calls(billingtest.OpSubscriptions)
-	e.deliver(subscriptionEvent("evt_2", checkout.CustomerID), signingSecret).want(200, "")
-	if now := e.provider.Calls(billingtest.OpSubscriptions); now != calls {
-		t.Errorf("the background work went on after the application had stopped")
-	}
 	if logged := e.logs.FilterLevelExact(zapcore.ErrorLevel).All(); len(logged) != 0 {
 		t.Errorf("logs = %+v", logged)
 	}

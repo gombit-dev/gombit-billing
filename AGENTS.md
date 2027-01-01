@@ -58,7 +58,7 @@ Stripe account yet. `docs/release.md` says what v0.1.0 still needs.
 
 ## Checks
 
-`make check` runs everything CI runs. It needs `golangci-lint`, `govulncheck`, Docker,
+`make check` runs the checks of CI, with one version of everything. It needs `golangci-lint`, `govulncheck`, Docker,
 Atlas and Node.js. `make test` skips PostgreSQL, MySQL and stripe-mock: that is not enough for
 a change to the store or the adapter. Use `make test-integration`, and `make test-example`
 for the integration. `scripts/test-sandbox.sh` talks

@@ -65,26 +65,13 @@ type Observation struct {
 	Subscriptions SubscriptionList
 }
 
-// Policy decides access from provider state.
-type Policy struct {
-	// MaxAge is how long an observation stays valid. Zero means MaxAccessAge, which
-	// is also the maximum.
-	MaxAge time.Duration
-}
-
 // Evaluate decides the access that observation supports.
 //
 // An error means there is no decision: keep the access already stored, which ends
 // by itself. Every state that is understood but not eligible is a decision for the
 // default plan, with its reason.
-func (p Policy) Evaluate(bindings *Bindings, observation Observation) (Access, error) {
-	maxAge := p.MaxAge
-	if maxAge == 0 {
-		maxAge = MaxAccessAge
-	}
+func Evaluate(bindings *Bindings, observation Observation) (Access, error) {
 	switch {
-	case maxAge < 0 || maxAge > MaxAccessAge:
-		return Access{}, fmt.Errorf("%w: MaxAge must be between 0 and %v", ErrInvalidPolicy, MaxAccessAge)
 	case bindings == nil:
 		return Access{}, fmt.Errorf("%w: no bindings", ErrInvalidBindings)
 	case observation.Namespace != bindings.namespace:
@@ -131,7 +118,7 @@ func (p Policy) Evaluate(bindings *Bindings, observation Observation) (Access, e
 	case 0:
 		return access, nil
 	case 1:
-		return decide(access, bindings, current[0], maxAge), nil
+		return decide(access, bindings, current[0]), nil
 	default:
 		access.Status, access.Reason, access.Quarantined = current[0].Status, ReasonMultipleSubscriptions, true
 		return access, nil
@@ -139,7 +126,7 @@ func (p Policy) Evaluate(bindings *Bindings, observation Observation) (Access, e
 }
 
 // decide fills in access for a subject's only current subscription.
-func decide(access Access, bindings *Bindings, s Subscription, maxAge time.Duration) Access {
+func decide(access Access, bindings *Bindings, s Subscription) Access {
 	access.SubscriptionID, access.Status = s.ID, s.Status
 	access.Canceling = s.CancelAtPeriodEnd || !s.CancelAt.IsZero()
 	var item SubscriptionItem
@@ -153,6 +140,9 @@ func decide(access Access, bindings *Bindings, s Subscription, maxAge time.Durat
 	if !s.CancelAt.IsZero() {
 		paidThrough = earliest(paidThrough, s.CancelAt.UTC())
 	}
+	// Whoever has canceled may remove the card, and keeps what is paid.
+	last := s.CancelAtPeriodEnd || !s.CancelAt.IsZero() && !s.CancelAt.After(item.PeriodEnd)
+	payable := s.Payment == PaymentCard || s.Payment == PaymentNone && last
 	quarantine := func(reason AccessReason) { access.Reason, access.Quarantined = reason, true }
 	switch {
 	case s.Status == StatusIncomplete:
@@ -166,7 +156,7 @@ func decide(access Access, bindings *Bindings, s Subscription, maxAge time.Durat
 	case s.Status != StatusActive:
 		quarantine(ReasonUnknownStatus)
 
-	case s.Collection != CollectionAutomatic || s.Payment != PaymentCard || len(s.Items) != 1 || item.Quantity != 1:
+	case s.Collection != CollectionAutomatic || !payable || len(s.Items) != 1 || item.Quantity != 1:
 		quarantine(ReasonUnsupportedBilling)
 	case !known:
 		quarantine(ReasonUnknownPrice)
@@ -181,7 +171,7 @@ func decide(access Access, bindings *Bindings, s Subscription, maxAge time.Durat
 	default:
 		access.Plan, access.Reason = offer.Plan, ReasonActive
 		access.PaidThrough = paidThrough
-		access.ValidUntil = earliest(paidThrough, access.ObservedAt.Add(maxAge))
+		access.ValidUntil = earliest(paidThrough, access.ObservedAt.Add(MaxAccessAge))
 	}
 	return access
 }

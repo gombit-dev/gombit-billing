@@ -7,7 +7,7 @@ application uses a released version instead of the `replace` line in `go.mod`.
 
 ## Run it without Stripe
 
-You need Go, Node.js and [Atlas](https://atlasgo.io).
+You need Go with a C compiler (for SQLite), Node.js and [Atlas](https://atlasgo.io).
 
 ```sh
 cp .env.example .env               # sells nothing: BILLING_PROVIDER=none

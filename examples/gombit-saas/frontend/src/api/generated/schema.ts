@@ -893,6 +893,12 @@ export interface components {
             interval: "month" | "year";
             /** @example pro-monthly-usd-v1 */
             key: string;
+            /**
+             * Format: int64
+             * @description How many digits of amount_minor come after the decimal point. Other lists, such as JavaScript's Intl, can differ.
+             * @example 2
+             */
+            minor_digits: number;
         };
         BillingPlan: {
             /** @description The plan of everyone without a subscription */

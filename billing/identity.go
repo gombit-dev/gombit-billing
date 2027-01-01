@@ -75,6 +75,15 @@ func (s SubjectRef) Validate() error {
 // String returns "kind:id".
 func (s SubjectRef) String() string { return s.Kind + ":" + s.ID }
 
+// ValidateActor returns ErrInvalidRequest if actor cannot be recorded in the audit trail.
+// An empty one is valid and means "system".
+func ValidateActor(actor string) error {
+	if actor != "" && (len(actor) > MaxSubjectIDLength || !subjectIDPattern.MatchString(actor)) {
+		return fmt.Errorf("%w: the actor must be at most %d letters, digits or . _ : -", ErrInvalidRequest, MaxSubjectIDLength)
+	}
+	return nil
+}
+
 // Mode separates test data from live data.
 type Mode string
 

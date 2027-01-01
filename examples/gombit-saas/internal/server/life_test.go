@@ -29,6 +29,7 @@ type merchant interface {
 func subscriptionLife(t *testing.T, s *site, m merchant) {
 	t.Helper()
 	ada, bob := s.signUp("ada@example.com"), s.signUp("bob@example.com")
+	bob.create("Bob's secret").want(200)
 
 	// Free: three projects and no export.
 	s.visitor().get("/billing/plans").want(200, `"pro-monthly-usd-v1"`, `"amount_minor":1900`)
@@ -53,7 +54,10 @@ func subscriptionLife(t *testing.T, s *site, m merchant) {
 	ada.waitFor(m.patience(), `"plan":"pro"`, `"canceling":false`)
 	s.wantOffer("pro-monthly-usd-v1", m.patience())
 	ada.create("Four").want(200)
-	export := ada.get("/projects/export").want(200, "id,name,created_at\n1,One,", "'=HYPERLINK(1)")
+	export := ada.get("/projects/export").want(200, "id,name,created_at\n2,One,", "'=HYPERLINK(1)")
+	if strings.Contains(export.Body, "Bob") {
+		t.Errorf("Ada's export has Bob's project:\n%s", export.Body)
+	}
 	if got := export.Header.Get("Content-Type"); got != "text/csv; charset=utf-8" {
 		t.Errorf("Content-Type = %q", got)
 	}
@@ -62,9 +66,9 @@ func subscriptionLife(t *testing.T, s *site, m merchant) {
 	// Bob has the same free plan as before, and none of Ada's projects.
 	bob.get("/billing/status").want(200, `"plan":"free"`)
 	bob.post("/billing/portal", nil).want(404)
-	bob.get("/projects").want(200, `"data":[]`)
+	bob.get("/projects").want(200, `"total":1`, "Bob's secret")
 	bob.get("/projects/export").want(403)
-	bob.send("DELETE", "/projects/1", nil).want(404)
+	bob.send("DELETE", "/projects/2", nil).want(404)
 
 	m.switchToAnnual(ada.post("/billing/portal", nil).want(200).url())
 	s.wantOffer("pro-annual-usd-v1", m.patience())
@@ -89,12 +93,12 @@ func subscriptionLife(t *testing.T, s *site, m merchant) {
 	ada.get("/projects").want(200, `"total":5`)
 	ada.create("Six").want(403, `"plan_required"`)
 	ada.get("/projects/export").want(403)
-	for _, id := range []string{"1", "2", "3"} {
+	for _, id := range []string{"2", "3", "4"} {
 		ada.send("DELETE", "/projects/"+id, nil).want(204)
 	}
 	ada.create("Six").want(200)
 	ada.create("Seven").want(403)
-	ada.send("DELETE", "/projects/1", nil).want(404)
+	ada.send("DELETE", "/projects/2", nil).want(404)
 	ada.create("Seven").want(403) // a deletion that failed made no room
 }
 

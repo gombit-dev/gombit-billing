@@ -27,6 +27,10 @@ const (
 	// defaultRequestsPerMinute is plenty for a person, and far below what Stripe allows
 	// the whole account.
 	defaultRequestsPerMinute = 10
+
+	// cacheTimeout is how long a request waits for the cache. The client of Redis alone would
+	// try for longer than the whole request may take.
+	cacheTimeout = 2 * time.Second
 )
 
 // Action is what a user wants to do with a subject's billing.
@@ -209,6 +213,7 @@ type billingPlan struct {
 type billingOffer struct {
 	Key         string `json:"key" example:"pro-monthly-usd-v1"`
 	AmountMinor int64  `json:"amount_minor" example:"1900" doc:"In the smallest unit of the currency"`
+	MinorDigits int    `json:"minor_digits" example:"2" doc:"How many digits of amount_minor come after the decimal point. Other lists, such as JavaScript's Intl, can differ."`
 	Currency    string `json:"currency" example:"USD"`
 	Interval    string `json:"interval" enum:"month,year"`
 }
@@ -273,8 +278,9 @@ func (r *routes) plans(context.Context, *struct{}) (*output[billingPlans], error
 		if offer.Archived || r.service == nil {
 			continue
 		}
+		digits, _ := offer.Currency.MinorUnits() // the catalog has no currency without
 		offers[offer.Plan] = append(offers[offer.Plan], billingOffer{
-			Key: string(offer.Key), AmountMinor: offer.AmountMinor, Currency: string(offer.Currency), Interval: string(offer.Interval),
+			Key: string(offer.Key), AmountMinor: offer.AmountMinor, MinorDigits: digits, Currency: string(offer.Currency), Interval: string(offer.Interval),
 		})
 	}
 	list := billingPlans{Plans: []billingPlan{}}
@@ -357,7 +363,9 @@ func (r *routes) manage(ctx context.Context) (billing.SubjectRef, error) {
 	if r.service == nil {
 		return billing.SubjectRef{}, billing.ErrUnconfigured
 	}
-	count, err := cache.IncrementTTL(ctx, r.cache, "billing:requests:"+subject.String(), 1, time.Minute)
+	counting, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	count, err := cache.IncrementTTL(counting, r.cache, "billing:requests:"+subject.String(), 1, time.Minute)
 	if err != nil {
 		// Customers can still pay without the cache. Gombit's own limits do the same.
 		r.log.Warn("billing: requests are not limited, since the cache does not answer", zap.Error(err))
@@ -371,11 +379,13 @@ func (r *routes) manage(ctx context.Context) (billing.SubjectRef, error) {
 	return subject, nil
 }
 
-// fail logs what the user cannot do anything about, and returns the answer.
+// fail logs what the user cannot do anything about, and returns the answer. That Billing is
+// off is no reason to log.
 func (r *routes) fail(ctx context.Context, route string, err error) error {
 	answer := Error(ctx, err)
 	var status huma.StatusError
-	if r.service != nil && errors.As(answer, &status) && status.GetStatus() >= http.StatusInternalServerError {
+	off := r.service == nil && errors.Is(err, billing.ErrUnconfigured)
+	if !off && errors.As(answer, &status) && status.GetStatus() >= http.StatusInternalServerError {
 		r.log.Error("billing: request failed", zap.String("route", route),
 			zap.String("request_id", framework.GetRequestIDFromContext(ctx)), zap.Error(err))
 	}

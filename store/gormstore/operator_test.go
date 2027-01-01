@@ -91,7 +91,7 @@ func TestEvents_AreListed(t *testing.T) {
 			want  string
 		}{
 			{"", 10, "evt_3 evt_2 evt_1"}, {"", 2, "evt_3 evt_2"}, {billing.EventDead, 10, "evt_1"},
-			{billing.EventDone, 10, "evt_2"}, {billing.EventPending, 10, "evt_3"}, {"other", 10, ""},
+			{billing.EventDone, 10, "evt_2"}, {billing.EventPending, 10, "evt_3"},
 		} {
 			var ids []string
 			for _, event := range must[[]billing.EventRecord](t)(s.Events(ctx, test.state, test.limit)) {
@@ -101,6 +101,10 @@ func TestEvents_AreListed(t *testing.T) {
 				t.Errorf("Events(%q, %d) = %q, want %q", test.state, test.limit, got, test.want)
 			}
 		}
+		_, err := s.Events(ctx, "daed", 10)
+		wantErr(t, err, billing.ErrInvalidRequest)
+		_, err = s.Operations(ctx, "quarantine", 10)
+		wantErr(t, err, billing.ErrInvalidRequest)
 		first := must[[]billing.EventRecord](t)(s.Events(ctx, billing.EventDead, 1))[0]
 		want := billing.EventRecord{
 			Event: billing.Event{ID: "evt_1", Type: "invoice.paid", CustomerID: customerID, SubscriptionID: "sub_1"},
@@ -414,6 +418,10 @@ func TestHealth(t *testing.T) {
 
 		due := s.subject(t).NextSyncAt.Time()
 		s.clock.Advance(day)
+		want("when it has just ended", billing.Health{
+			Due: 1, DueSince: due, DeadEvents: 1, UnlinkedEvents: 1, FailingSubjects: 1,
+		}, 1)
+		s.clock.Advance(5 * time.Minute)
 		want("a day later", billing.Health{
 			Due: 1, DueSince: due, DeadEvents: 1, UnlinkedEvents: 1, FailingSubjects: 1, LapsedSubjects: 1,
 		}, 1)

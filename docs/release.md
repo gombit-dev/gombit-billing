@@ -19,4 +19,20 @@ mistake needs a new version. The example is a module of its own and is not relea
 
 ## State of v0.1.0
 
-On 2027-01-01, points 2, 3, 4 and 7 were open.
+On 2027-01-01, points 2, 3, 4 and 7 were open. Private vulnerability reporting was off in the
+settings of the GitHub repository, and [SECURITY.md](../SECURITY.md) needs it.
+
+### What the first sandbox run has to settle
+
+These are assumptions about Stripe that stripe-mock cannot confirm:
+
+- a restricted key with exactly the permissions in the README is enough, also for reading the
+  account and the payment method configuration;
+- after a payment, the subscription has the card as its payment method;
+- whether customers can remove their last card in the Portal, and what the subscription looks
+  like then;
+- whether canceling in the Portal sets `cancel_at` or `cancel_at_period_end`;
+- the state after a switch whose payment fails, and around a renewal;
+- what Stripe lists for a deleted customer;
+- whether an account with [Managed Payments](https://docs.stripe.com/payments/managed-payments/set-up)
+  uses them for a Checkout session that does not mention them. Then Billing has to turn them off.

@@ -52,6 +52,9 @@ type PaymentMethod string
 const (
 	PaymentCard  PaymentMethod = "card"
 	PaymentOther PaymentMethod = "other"
+	// PaymentNone means that the provider has nothing to charge. That is fine for a
+	// subscription that ends without another charge.
+	PaymentNone PaymentMethod = "none"
 )
 
 // Subscription is the provider's current state of one subscription, in neutral

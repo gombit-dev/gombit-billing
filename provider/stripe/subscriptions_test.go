@@ -54,8 +54,14 @@ func TestSubscriptions_Normalization(t *testing.T) {
 		"own method comes first": {object{"default_payment_method": bank, "customer.invoice_settings.default_payment_method": card}, func(s *billing.Subscription) { s.Payment = billing.PaymentOther }, billing.ReasonUnsupportedBilling},
 		"bank debit":             {object{"default_payment_method": bank}, func(s *billing.Subscription) { s.Payment = billing.PaymentOther }, billing.ReasonUnsupportedBilling},
 		"Link":                   {object{"default_payment_method.type": "link"}, func(s *billing.Subscription) { s.Payment = billing.PaymentOther }, billing.ReasonUnsupportedBilling},
-		"no payment method":      {object{"default_payment_method": nil}, func(s *billing.Subscription) { s.Payment = "" }, billing.ReasonUnsupportedBilling},
-		"method not expanded":    {object{"default_payment_method": "pm_1"}, func(s *billing.Subscription) { s.Payment = "" }, billing.ReasonUnsupportedBilling},
+		"no payment method":      {object{"default_payment_method": nil}, func(s *billing.Subscription) { s.Payment = billing.PaymentNone }, billing.ReasonUnsupportedBilling},
+		"no payment method, and ends": {object{"default_payment_method": nil, "cancel_at_period_end": true},
+			func(s *billing.Subscription) { s.Payment, s.CancelAtPeriodEnd = billing.PaymentNone, true }, billing.ReasonActive},
+		"customer's legacy source": {object{"default_payment_method": nil, "customer.default_source": "src_1", "cancel_at_period_end": true},
+			func(s *billing.Subscription) { s.Payment, s.CancelAtPeriodEnd = "", true }, billing.ReasonUnsupportedBilling},
+		"customer not expanded": {object{"default_payment_method": nil, "customer": "cus_1", "cancel_at_period_end": true},
+			func(s *billing.Subscription) { s.Payment, s.CancelAtPeriodEnd = "", true }, billing.ReasonUnsupportedBilling},
+		"method not expanded": {object{"default_payment_method": "pm_1"}, func(s *billing.Subscription) { s.Payment = "" }, billing.ReasonUnsupportedBilling},
 		"legacy source first": {object{"default_payment_method": nil, "default_source": object{"id": "src_1", "object": "source"},
 			"customer.invoice_settings.default_payment_method": card}, func(s *billing.Subscription) { s.Payment = "" }, billing.ReasonUnsupportedBilling},
 		"invoice by email":   {object{"collection_method": "send_invoice"}, func(s *billing.Subscription) { s.Collection = billing.CollectionInvoice }, billing.ReasonUnsupportedBilling},
@@ -94,7 +100,7 @@ func TestSubscriptions_Normalization(t *testing.T) {
 			if !got.Complete || !reflect.DeepEqual(got.Items, []billing.Subscription{want}) {
 				t.Errorf("Subscriptions = %+v\nwant %+v", got, want)
 			}
-			access, err := billing.Policy{}.Evaluate(bindings(t), billing.Observation{
+			access, err := billing.Evaluate(bindings(t), billing.Observation{
 				Namespace: namespace, CustomerID: "cus_1", ObservedAt: observedAt, Subscriptions: got,
 			})
 			if err != nil || access.Reason != test.reason || (access.Plan == "pro") != (test.reason == billing.ReasonActive) {

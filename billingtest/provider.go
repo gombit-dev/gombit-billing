@@ -44,7 +44,7 @@ type Provider struct {
 	nextID        int
 	faults        map[string][]Fault
 	calls         map[string]int
-	replays       map[replayKey]replay
+	replays       map[billing.OperationID]replay
 	customers     []billing.Customer
 	checkouts     []billing.Checkout
 	subscriptions map[string][]billing.Subscription
@@ -55,11 +55,6 @@ type Provider struct {
 }
 
 var _ billing.Provider = (*Provider)(nil)
-
-type replayKey struct {
-	call      string
-	operation billing.OperationID
-}
 
 type replay struct {
 	at      time.Time
@@ -72,7 +67,7 @@ type replay struct {
 func NewProvider(clock billing.Clock) *Provider {
 	return &Provider{
 		clock: clock, faults: map[string][]Fault{}, calls: map[string]int{},
-		replays: map[replayKey]replay{}, subscriptions: map[string][]billing.Subscription{}, fingerprint: "fake",
+		replays: map[billing.OperationID]replay{}, subscriptions: map[string][]billing.Subscription{}, fingerprint: "fake",
 	}
 }
 
@@ -291,9 +286,8 @@ func create[T any](
 		return zero, failure(call, fault.Kind)
 	}
 
-	key := replayKey{call, operation}
 	now := p.clock.Now()
-	known, ok := p.replays[key]
+	known, ok := p.replays[operation]
 	if !ok || now.Sub(known.at) >= IdempotencyWindow {
 		known = replay{at: now, request: request}
 		if fault != nil && fault.Stored {
@@ -305,10 +299,10 @@ func create[T any](
 			}
 			known.result = result
 		}
-		p.replays[key] = known
+		p.replays[operation] = known
 	}
 	if known.request != request {
-		// Refused, but the first request with this key may have created something.
+		// Refused, also for another kind of object. But the first request with this key may have created something.
 		return zero, failure(call, billing.ProviderAmbiguous)
 	}
 	if known.err != nil {

@@ -6,6 +6,10 @@ For whoever runs an application that uses Billing. The commands are those of the
 access or changes anything at Stripe, except for `operations release`, which can lead to a
 missing customer being created.
 
+`gombit billing …` stands for your application's own command, which contains its catalog, and
+not for the `gombit` tool that you install. Build it with `go build ./cmd/gombit` and ship it with the
+server: `gombit build` does not.
+
 The SQL on this page is run by `store/gormstore/runbook_test.go` on SQLite, PostgreSQL and
 MySQL.
 
@@ -15,10 +19,16 @@ Do all of it in a [sandbox](https://docs.stripe.com/sandboxes) first. `scripts/t
 does so for the example application.
 
 1. In Stripe, create the products, the prices and a Portal configuration for Billing alone.
-   [ADR-003](adr/003-stripe-adapter-and-activation.md) lists what the Portal may allow.
+   [ADR-003](adr/003-stripe-adapter-and-activation.md) lists what the Portal may allow. Let
+   customers update their payment method there, with a payment method configuration that offers
+   only cards. Otherwise nobody can replace a card that has expired.
+   Turn [retention offers](https://docs.stripe.com/billing/retention/rules) off. Billing cannot
+   see these settings, and a discount, a pause or another price would cost the customer the plan.
 2. Create a [restricted key](https://docs.stripe.com/keys) with the permissions in the
    [README](../README.md#stripe).
 3. Create the webhook endpoint with Billing's API version and events, as the README says.
+   Choose the **Snapshot** payload, not Thin. If the Dashboard does not offer that API version any
+   more, create the endpoint with Stripe's API, which accepts `api_version`.
    Its address is `https://<your application>/<API prefix>/billing/webhook/stripe`.
 4. In Stripe's subscription settings, decide what happens after the last failed payment
    attempt. Billing ends access as soon as the subscription is `past_due`, whatever you choose.
@@ -47,7 +57,7 @@ without labels.
 | quarantined operations | `QuarantinedOperations` | nobody knows whether Stripe has created something |
 | quarantined subjects | `QuarantinedSubjects` | a subscription that Billing does not understand, or several |
 | failing subjects | `FailingSubjects` | Stripe or the database did not answer, or refused |
-| lapsed subjects | `LapsedSubjects` | **a paying customer may have lost the plan** |
+| lapsed for more than 5 minutes | `LapsedSubjects` | **a paying customer may have lost the plan** |
 | events of unknown customers | `UnlinkedEvents` | usually another application on the same Stripe account; after a restore, see [below](#restore-a-backup) |
 
 Watch these outside of Billing too: failed deliveries of the webhook endpoint in Stripe,
@@ -64,8 +74,10 @@ it lists every difference to Stripe. Fix it on the side that is wrong, and repea
 
 **A customer paid and still has the free plan.** Run `gombit billing reconcile --subject
 user:42`. It prints the plan, the state at Stripe and the reason. If it helps, the webhook
-is the problem: look at its deliveries in Stripe. A 400 there means a wrong secret, mode or
-API version; the answer says which.
+is the problem: look at its deliveries in Stripe. A 400 there means a wrong secret, mode,
+payload format or API version; the answer says which. If it prints `paused` or
+`trial_unsupported`, the subscription was paused or has a trial, which Billing does not
+support: end that in Stripe. `doctor` does not report these two.
 
 **Subjects are failing.** `gombit billing subjects` shows the error. `unavailable` and
 `rate_limited` pass by themselves. `misconfigured` means that the key is wrong or lacks a
@@ -78,9 +90,11 @@ the default plan. The user cannot subscribe again, because the link to the custo
 To allow it, erase the user's rows as described in [Delete a user](#delete-a-user).
 
 **A subject is quarantined.** `gombit billing subjects` shows the reason. With several
-subscriptions, end the wrong one at Stripe and refund it there. With an unknown price, a
-trial or a paused subscription, change it at Stripe to one of your offers, or end it. Then
-run `gombit billing reconcile --subject …`.
+subscriptions, end the wrong one at Stripe and refund it there. With `unknown_price`, change
+it at Stripe to one of your offers, or end it. `unsupported_billing` means that it is not charged to
+a card, or has several items or seats. That includes a subscription that renews but whose
+card was removed: add a card in Stripe, or cancel it at the end of the period. Then run
+`gombit billing reconcile --subject …`.
 
 **An operation is quarantined.** `gombit billing operations inspect <id>` shows what is
 known. In Stripe, search for the operation's ID: it is in the metadata of everything that
@@ -112,15 +126,24 @@ stripe checkout sessions list --live -d status=open -d limit=100
 stripe checkout sessions expire --live cs_live_...
 ```
 
-If the account sells other things as well, leave out the sessions without
-`gombit_billing_operation` in their metadata.
+**The list stops at 100.** Repeat both until the list is empty. If the account sells other
+things as well, leave out the sessions without `gombit_billing_operation` in their metadata, and
+get the next 100 with `-d starting_after=<the last ID>` until a list is empty.
 
 ## Change a price, a key or a secret
 
-**A price.** Add an offer with a new key, and mark the old one as archived. Never change or
-remove an offer that was sold. Deploy, and run `gombit billing activate` **only when no process
-of the old version is left**. The old version does not know the new offer and would give its
-buyers the default plan. The new offer cannot be bought before the activation.
+**A price.** Never change the terms or the price ID of an offer that was sold, and never remove
+it: everyone who has it would lose the plan within a day, and Stripe would go on charging. Add
+an offer with a new key and a new price instead:
+
+1. Create the price in Stripe. Add the offer, mark the old one as archived, and deploy.
+2. Wait until **no process of the old version is left**. It does not know the new offer and would
+   give its buyers the default plan. Nothing can be sold meanwhile.
+3. If the Portal allows switching plans, replace the old price with the new one in its
+   configuration. The activation fails while customers can switch to an archived offer.
+4. Run `gombit billing activate`. `doctor --online` tells you what is still wrong.
+
+Subscribers of the old offer keep it and its price.
 
 **The Stripe key.** Nobody can subscribe or open the Portal between a change of the key and
 the next activation. To avoid the gap, activate before deploying, in a shell where only the
@@ -131,8 +154,8 @@ new key is different. Environment variables win over `.env`:
    work now.
 3. Deploy the new key, and delete the old one in Stripe.
 
-If a key has leaked, delete it first and accept the gap. The Portal configuration and price
-IDs work the same way.
+If a key has leaked, delete it first and accept the gap. Another Portal configuration works the
+same way. A price ID does not.
 
 **The webhook secret.** Roll it in Stripe and let the old one live for a day. Deploy the new
 one as `BILLING_STRIPE_WEBHOOK_SECRET` and the old one as
@@ -157,7 +180,9 @@ and its secret when the old version is gone.
 
 Going back to the previous version does not undo anything at Stripe, and needs no change of
 the database. But **if the new version has sold an offer that the old one does not know, add that
-offer to the old catalog first**, as archived. Otherwise its buyers get the default plan.
+offer to the old catalog first**, as archived. Otherwise its buyers get the default plan. The
+old version then has a new configuration: take the offer's price out of the Portal's list, and run
+`gombit billing activate`. Nothing can be sold until then.
 
 ## Restore a backup
 

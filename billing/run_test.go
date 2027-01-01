@@ -24,6 +24,8 @@ type workStore struct {
 	eventErr error
 	dueErr   error
 	claimErr error
+	taken    bool // another process does every second subject
+	claims   int
 	applied  int
 	listed   int // how often the operations were asked for
 	released []billing.SubjectResult
@@ -51,7 +53,10 @@ func (s *workStore) Customer(context.Context, billing.SubjectRef) (string, error
 }
 
 func (s *workStore) ClaimSubject(context.Context, billing.SubjectRef, string, time.Duration) (billing.SubjectLease, error) {
-	return billing.SubjectLease{}, s.claimErr
+	if s.claims++; s.taken && s.claims%2 == 0 {
+		return billing.SubjectLease{}, s.claimErr
+	}
+	return billing.SubjectLease{NextSync: time.Now()}, s.claimErr
 }
 
 func (s *workStore) Apply(context.Context, billing.SubjectLease, billing.Projection) error {
@@ -138,6 +143,43 @@ func TestRun_Backlog(t *testing.T) {
 		}).Run(ctx, func(err error) { t.Errorf("reported: %v", err) })
 		if store.applied != 80 {
 			t.Errorf("%d results were stored, want 80", store.applied)
+		}
+	})
+}
+
+// Two processes get through a backlog faster than one only if neither rests.
+func TestRun_SharedBacklog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &workStore{due: 20, taken: true}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		began, calls := time.Now(), 0
+		worker(t, store, func(context.Context) error {
+			if calls++; calls == 30 {
+				cancel()
+			}
+			return nil
+		}).Run(ctx, func(err error) { t.Errorf("reported: %v", err) })
+		if waited := time.Since(began); waited != 0 || store.claims != 59 {
+			t.Errorf("waited %v, with %d claims for 30 calls", waited, store.claims)
+		}
+	})
+}
+
+// A store that keeps offering what is not due must not keep the processor busy.
+func TestRun_DoesNotSpinOnWorkOfOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &workStore{due: 20, claimErr: billing.ErrLeaseHeld}
+		ctx, cancel := context.WithTimeout(t.Context(), 11*time.Second)
+		defer cancel()
+		store.round = func(s *workStore) {
+			if len(s.polls) > 100 {
+				cancel()
+			}
+		}
+		worker(t, store, nil).Run(ctx, func(err error) { t.Errorf("reported: %v", err) })
+		if len(store.polls) != 3 {
+			t.Errorf("%d rounds in 11 s, want 3", len(store.polls))
 		}
 	})
 }

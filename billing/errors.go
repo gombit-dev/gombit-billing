@@ -15,8 +15,6 @@ var (
 	ErrInvalidNamespace = errors.New("billing: invalid namespace")
 	// ErrInvalidSubject reports a malformed SubjectRef.
 	ErrInvalidSubject = errors.New("billing: invalid subject")
-	// ErrInvalidPolicy reports a Policy outside its allowed bounds.
-	ErrInvalidPolicy = errors.New("billing: invalid policy")
 	// ErrInvalidObservation reports an Observation without its customer or time.
 	ErrInvalidObservation = errors.New("billing: invalid observation")
 	// ErrUnconfigured reports settings that are missing or cannot work.

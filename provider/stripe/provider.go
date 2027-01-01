@@ -109,7 +109,7 @@ func New(config Config) (*Provider, error) {
 	}
 	backends := stripe.NewBackendsWithConfig(&stripe.BackendConfig{
 		HTTPClient: &http.Client{
-			Transport: pageLimit{next: transport}, Timeout: requestTimeout,
+			Transport: pageLimit{next: sendCheck{next: transport}}, Timeout: requestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("unexpected redirect") },
 		},
 		// The SDK logs error messages, which can contain personal data.

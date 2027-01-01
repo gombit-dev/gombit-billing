@@ -64,10 +64,7 @@ func actorOrSystem(actor string) (ASCII, error) {
 	if actor == "" {
 		return "system", nil
 	}
-	if !validName(actor, 128) {
-		return "", invalid("the actor must be at most 128 letters, digits or . _ : -")
-	}
-	return ASCII(actor), nil
+	return ASCII(actor), billing.ValidateActor(actor)
 }
 
 func validOptionalID(id string) bool { return id == "" || billing.ValidProviderID(id) }

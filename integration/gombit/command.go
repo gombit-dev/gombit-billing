@@ -50,7 +50,7 @@ func Command(open func(*gorm.DB) (*Billing, error)) *cobra.Command {
 			if err := b.service.Activate(ctx, c.actor); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(out, "Active in %s mode. Activate again after a change of offers, prices, keys or the Portal.\n", b.service.Namespace().Mode)
+			_, err := fmt.Fprintf(out, "Active in %s mode. Activate again after a change of offers, keys or the Portal.\n", b.service.Namespace().Mode)
 			return err
 		})
 
@@ -85,6 +85,10 @@ func Command(open func(*gorm.DB) (*Billing, error)) *cobra.Command {
 			}
 			now, err := b.service.Entitlements(ctx, ref)
 			if err != nil {
+				return err
+			}
+			if now.ObservedAt.IsZero() {
+				_, err = fmt.Fprintf(out, "%s has never started a checkout, so Stripe was not asked. The plan is %s.\n", ref, now.Plan)
 				return err
 			}
 			_, err = fmt.Fprintf(out, "%s: plan %s, status %s (%s)\n", ref, now.Plan, now.Status, now.Reason)
@@ -156,7 +160,7 @@ func doctor(ctx context.Context, out io.Writer, b *Billing, online bool) error {
 		_, _ = fmt.Fprintln(out, mark, what)
 	}
 	namespace := b.service.Namespace()
-	say(true, fmt.Sprintf("settings: %s, %s mode, account %s, app %q", namespace.Provider, namespace.Mode, namespace.Account, namespace.App))
+	say(true, fmt.Sprintf("settings: %s, %s mode, account %s, app %q (namespace %s)", namespace.Provider, namespace.Mode, namespace.Account, namespace.App, namespace))
 
 	health, err := b.service.Health(ctx)
 	if err = errors.Join(b.store.CheckSchema(ctx), err); err != nil {

@@ -957,6 +957,64 @@ func TestReconcileDue_LeavesWorkOfOthersAlone(t *testing.T) {
 	})
 }
 
+// slowList returns a list of due work only after another process has done all of it.
+type slowList struct {
+	billing.Store
+	other *billing.Service
+}
+
+func (s slowList) DueSubjects(ctx context.Context, limit int) ([]billing.SubjectRef, error) {
+	due, err := s.Store.DueSubjects(ctx, limit)
+	_, failed := s.other.ReconcileDue(ctx, limit)
+	return due, errors.Join(err, failed)
+}
+
+func (s slowList) DueOperations(ctx context.Context, limit int) ([]billing.OperationID, error) {
+	due, err := s.Store.DueOperations(ctx, limit)
+	_, failed := s.other.RecoverOperations(ctx, limit)
+	return due, errors.Join(err, failed)
+}
+
+// Otherwise more processes would only ask the provider more often.
+func TestDueWork_IsDoneOnce(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		service := s.process(t, func(c *billing.Config) { c.Store = slowList{s.store, s.Service} })
+		must[billing.CheckoutSession](t)(s.Checkout(ctx, buy("click-1")))
+		s.clock.Advance(time.Hour)
+		looks := s.provider.Calls(billingtest.OpCheckout)
+		if n, err := service.RecoverOperations(ctx, 10); n != 0 || err != nil {
+			t.Errorf("RecoverOperations = %d, %v, want nothing left to do", n, err)
+		}
+		open := s.wantOperation(t, billing.OperationCheckout, billing.OperationOpen, "")
+		if looks = s.provider.Calls(billingtest.OpCheckout) - looks; looks != 1 || open.Attempts != 2 {
+			t.Errorf("the checkout was read %d times and has %d attempts, want 1 and 2", looks, open.Attempts)
+		}
+
+		s.subscriber(t)
+		s.clock.Advance(6 * time.Hour)
+		calls := s.calls()
+		if n, err := service.ReconcileDue(ctx, 10); n != 0 || err != nil || s.calls() != calls+1 {
+			t.Errorf("ReconcileDue = %d, %v and %d calls, want nothing left to do and one call", n, err, s.calls()-calls)
+		}
+		if subject := s.subject(t); subject.LeaseUntil != 0 || subject.SyncFailures != 0 || subject.NextSyncAt == 0 {
+			t.Errorf("subject = %+v, want it free and scheduled", subject)
+		}
+	})
+}
+
+// A bad name in the audit trail is the caller's mistake, and says nothing about the subject.
+func TestReconcile_BadActor(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		s.subscriber(t)
+		before, calls := s.subject(t), s.calls()
+		wantErr(t, s.Reconcile(ctx, user, "Jane Doe"), billing.ErrInvalidRequest)
+		wantErr(t, s.Activate(ctx, "Jane Doe"), billing.ErrInvalidRequest)
+		if after := s.subject(t); after != before || s.calls() != calls {
+			t.Errorf("subject = %+v after %d calls, want %+v", after, s.calls()-calls, before)
+		}
+	})
+}
+
 // The event's lease ends while its checkout is looked at, before the subject is claimed.
 func TestProcessEvents_EventLeaseLost(t *testing.T) {
 	forEachShop(t, func(t *testing.T, s *shop) {

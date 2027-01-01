@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help fmt-check vet lint test race test-integration test-example test-sandbox vuln check
+.PHONY: help fmt-check vet lint test race test-integration test-example test-sandbox vuln tidy-check check
 
 ## help: list the targets
 help:
@@ -46,5 +46,12 @@ vuln:
 	govulncheck ./...
 	cd examples/gombit-saas && govulncheck ./...
 
-## check: everything CI runs
-check: fmt-check vet lint test test-integration test-example vuln
+## tidy-check: fail if go mod tidy would change something, and build without a C compiler
+tidy-check:
+	go mod tidy -diff && go mod verify
+	cd examples/gombit-saas && go mod tidy -diff
+	cd internal/atlas && go mod tidy -diff && go vet ./...
+	CGO_ENABLED=0 go build ./...
+
+## check: the checks of CI, with one version of everything
+check: fmt-check vet lint tidy-check test test-integration test-example vuln

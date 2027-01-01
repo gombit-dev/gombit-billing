@@ -59,9 +59,13 @@ func (s *Service) Run(ctx context.Context, report func(error)) {
 // round does a batch of each kind of work, and reports whether there may be more.
 func (s *Service) round(ctx context.Context) (more bool, err error) {
 	var failures []error
-	for _, work := range []func(context.Context, int) (int, error){s.ProcessEvents, s.ReconcileDue, s.RecoverOperations} {
-		worked, err := work(ctx, batch)
-		more = more || worked == batch
+	events := func(ctx context.Context, limit int) (int, bool, error) {
+		worked, err := s.ProcessEvents(ctx, limit)
+		return worked, worked == limit, err
+	}
+	for _, work := range []func(context.Context, int) (int, bool, error){events, s.reconcileDue, s.recoverOperations} {
+		_, left, err := work(ctx, batch)
+		more = more || left
 		failures = append(failures, err)
 		if errors.Is(err, errRateLimited) {
 			break
