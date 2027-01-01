@@ -200,28 +200,45 @@ func TestEvaluate_RefusesUnusableObservations(t *testing.T) {
 	}
 }
 
-// The card may go once nothing will be charged any more. What is paid stays.
+// Whoever removes the card keeps what is paid, and nothing after it. No operator has to
+// look at it.
 func TestEvaluate_RemovedCard(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*billing.Subscription)
-		paid   bool
+		at     time.Time
+		want   billing.AccessReason
 	}{
-		"renews":                          {func(*billing.Subscription) {}, false},
-		"ends with the period":            {func(s *billing.Subscription) { s.CancelAtPeriodEnd = true }, true},
-		"ends on the period's last day":   {func(s *billing.Subscription) { s.CancelAt = periodEnd }, true},
-		"ends after another renewal":      {func(s *billing.Subscription) { s.CancelAt = periodEnd.Add(time.Second) }, false},
-		"ends, but is not paid by a card": {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Payment = true, billing.PaymentOther }, false},
-		"ends, but the method is unknown": {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Payment = true, "" }, false},
-		"was to end, but is past due":     {func(s *billing.Subscription) { s.CancelAtPeriodEnd, s.Status = true, billing.StatusPastDue }, false},
+		"renews":                        {func(*billing.Subscription) {}, observedAt, billing.ReasonActive},
+		"just before the renewal":       {func(*billing.Subscription) {}, periodEnd.Add(-time.Second), billing.ReasonActive},
+		"at the end of the period":      {func(*billing.Subscription) {}, periodEnd, billing.ReasonPeriodElapsed},
+		"renewal could not be charged":  {func(s *billing.Subscription) { s.Status = billing.StatusPastDue }, observedAt, billing.ReasonDelinquent},
+		"retries are over":              {func(s *billing.Subscription) { s.Status = billing.StatusUnpaid }, observedAt, billing.ReasonDelinquent},
+		"ends with the period":          {func(s *billing.Subscription) { s.CancelAtPeriodEnd = true }, observedAt, billing.ReasonActive},
+		"ends on the period's last day": {func(s *billing.Subscription) { s.CancelAt = periodEnd }, observedAt, billing.ReasonActive},
+		"ends after another renewal":    {func(s *billing.Subscription) { s.CancelAt = periodEnd.Add(time.Second) }, observedAt, billing.ReasonActive},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := eligible()
 			s.Payment = billing.PaymentNone
 			test.change(&s)
-			if access := evaluate(t, observe(s)); (access.Plan == "pro") != test.paid || access.PaidThrough.After(periodEnd) {
-				t.Errorf("access = %+v, want paid = %t", access, test.paid)
+			observation := observe(s)
+			observation.ObservedAt = test.at
+			access := evaluate(t, observation)
+			if access.Reason != test.want || (access.Plan == "pro") != (test.want == billing.ReasonActive) || access.Quarantined {
+				t.Errorf("access = %+v, want %s without quarantine", access, test.want)
+			}
+			if access.PaidThrough.After(periodEnd) || access.ValidUntil.After(periodEnd) {
+				t.Errorf("access = %+v, want nothing after %v", access, periodEnd)
 			}
 		})
+	}
+	// Only a card that is certainly gone is harmless.
+	for _, method := range []billing.PaymentMethod{billing.PaymentOther, "", "new"} {
+		s := eligible()
+		s.Payment, s.CancelAtPeriodEnd = method, true
+		if access := evaluate(t, observe(s)); access.Plan != "free" || !access.Quarantined {
+			t.Errorf("method %q: access = %+v, want quarantine", method, access)
+		}
 	}
 }
 

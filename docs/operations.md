@@ -92,9 +92,12 @@ To allow it, erase the user's rows as described in [Delete a user](#delete-a-use
 **A subject is quarantined.** `gombit billing subjects` shows the reason. With several
 subscriptions, end the wrong one at Stripe and refund it there. With `unknown_price`, change
 it at Stripe to one of your offers, or end it. `unsupported_billing` means that it is not charged to
-a card, or has several items or seats. That includes a subscription that renews but whose
-card was removed: add a card in Stripe, or cancel it at the end of the period. Then run
-`gombit billing reconcile --subject …`.
+a card, or has several items or seats. Change that in
+Stripe, or cancel it at the end of the period. Then run `gombit billing reconcile --subject …`.
+
+**A customer removed the card.** Do nothing. The plan stays until the paid period ends. If the
+subscription renews, Stripe cannot charge for it, and the customer has the default plan until
+they add a card in the Portal and the invoice is paid.
 
 **An operation is quarantined.** `gombit billing operations inspect <id>` shows what is
 known. In Stripe, search for the operation's ID: it is in the metadata of everything that

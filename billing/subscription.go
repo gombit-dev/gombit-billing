@@ -47,13 +47,14 @@ const (
 // PaymentMethod is what the provider charges. The zero value is unknown.
 type PaymentMethod string
 
-// The payment methods. Only PaymentCard is eligible for access: other methods can
-// make a subscription active before the money arrives.
+// The payment methods. PaymentOther and unknown ones are not eligible for access: they
+// can make a subscription active before the money arrives.
 const (
 	PaymentCard  PaymentMethod = "card"
 	PaymentOther PaymentMethod = "other"
-	// PaymentNone means that the provider has nothing to charge. That is fine for a
-	// subscription that ends without another charge.
+	// PaymentNone means that the provider has nothing to charge, because the customer
+	// removed the card. What is already paid stays. Report it only if that is certain, and
+	// if a renewal that cannot be charged makes the subscription StatusPastDue.
 	PaymentNone PaymentMethod = "none"
 )
 

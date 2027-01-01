@@ -31,6 +31,8 @@ These are assumptions about Stripe that stripe-mock cannot confirm:
 - after a payment, the subscription has the card as its payment method;
 - whether customers can remove their last card in the Portal, and what the subscription looks
   like then;
+- that a renewal without any card makes the subscription `past_due`. Billing relies on it: if
+  the subscription stayed `active`, the customer would get a period for free;
 - whether canceling in the Portal sets `cancel_at` or `cancel_at_period_end`;
 - the state after a switch whose payment fails, and around a renewal;
 - what Stripe lists for a deleted customer;

@@ -140,9 +140,9 @@ func decide(access Access, bindings *Bindings, s Subscription) Access {
 	if !s.CancelAt.IsZero() {
 		paidThrough = earliest(paidThrough, s.CancelAt.UTC())
 	}
-	// Whoever has canceled may remove the card, and keeps what is paid.
-	last := s.CancelAtPeriodEnd || !s.CancelAt.IsZero() && !s.CancelAt.After(item.PeriodEnd)
-	payable := s.Payment == PaymentCard || s.Payment == PaymentNone && last
+	// Whoever removes the card keeps what is paid. If the subscription renews, the provider
+	// cannot charge for it, and the status says so.
+	payable := s.Payment == PaymentCard || s.Payment == PaymentNone
 	quarantine := func(reason AccessReason) { access.Reason, access.Quarantined = reason, true }
 	switch {
 	case s.Status == StatusIncomplete:
