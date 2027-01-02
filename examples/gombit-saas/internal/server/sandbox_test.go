@@ -483,6 +483,17 @@ func TestSandboxSwitch(t *testing.T) {
 	if got := list.Items[0]; got.Items[0].Paid.PriceID == annual || got.LatestInvoice == billing.InvoicePaid {
 		t.Errorf("after the failed switch: %+v counts as paid", got)
 	}
+
+	// The credit is for the new period, which nobody has paid for yet.
+	c = s.subscribe()
+	first := c.look("at the start", billing.StatusActive, billing.InvoicePaid).PeriodEnd
+	c.advance(first.Add(time.Minute))
+	switchTo(c)
+	if list, err = c.provider.Subscriptions(t.Context(), c.customer); err != nil || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
+		t.Fatalf("after a switch before the renewal was charged: %+v, %v", list, err)
+	}
+	t.Logf("after a switch before the renewal was charged: %+v", list.Items[0])
+	c.wantPaid("after a switch before the renewal was charged", list.Items[0].Items[0], s.setting("PRICE"), first)
 }
 
 // remove deletes an object after the test's context has ended.

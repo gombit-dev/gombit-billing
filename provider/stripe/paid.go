@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"slices"
 
 	"github.com/stripe/stripe-go/v87"
 
@@ -9,6 +10,10 @@ import (
 )
 
 // paid returns the newest service period of a subscription that a settled invoice covers.
+//
+// The invoice of a switch only settles the difference: it credits the rest of the old price, which
+// Stripe has invoiced and not necessarily received. So it counts only if the credited time was
+// paid by an earlier invoice. Otherwise whatever was paid before still does.
 //
 // The subscription itself cannot prove it: Stripe starts a period about an hour before it
 // charges, and calls a subscription active after its invoice was written off.
@@ -23,6 +28,8 @@ func (p *Provider) paid(ctx context.Context, c call, subscriptionID, priceID str
 	if invoices.Err() == nil && invoices.Data() == nil {
 		return billing.PaidPeriod{}, c.unknown("unexpected_answer")
 	}
+	var switches []charged // the newest first, until an invoice that credits nothing
+	var proven billing.PaidPeriod
 	for invoice, err := range invoices.All(ctx) {
 		if err != nil {
 			return billing.PaidPeriod{}, c.failed(err)
@@ -34,12 +41,24 @@ func (p *Provider) paid(ctx context.Context, c call, subscriptionID, priceID str
 		if err != nil {
 			return billing.PaidPeriod{}, err
 		}
-		if period := servicePeriod(lines, subscriptionID, priceID); !period.Through.IsZero() {
-			return period, nil
+		found := read(lines, subscriptionID, priceID)
+		if found.period.Through.IsZero() {
+			continue // something else, such as a fee that was added by hand
 		}
-		// An invoice of something else, such as a fee that was added by hand.
+		if len(found.credits) == 0 {
+			proven = found.period
+			break
+		}
+		switches = append(switches, found)
 	}
-	return billing.PaidPeriod{}, nil
+	for _, s := range slices.Backward(switches) {
+		if !slices.ContainsFunc(s.credits, func(credit billing.PaidPeriod) bool {
+			return credit.PriceID != proven.PriceID || credit.Through.After(proven.Through)
+		}) {
+			proven = s.period
+		}
+	}
+	return proven, nil
 }
 
 // lines returns every line of an invoice, which itself contains only the first ones.
@@ -57,17 +76,28 @@ func (p *Provider) lines(ctx context.Context, c call, invoice *stripe.Invoice) (
 	})
 }
 
-// servicePeriod finds what an invoice charges for the subscription. After a switch it has a
-// credit for the old price and a charge for the new one, and only the charge counts. If there
-// are several, the one for the current price does.
-func servicePeriod(lines []*stripe.InvoiceLineItem, subscriptionID, priceID string) billing.PaidPeriod {
+// charged is what one invoice says about the subscription.
+type charged struct {
+	period  billing.PaidPeriod   // what it charges for
+	credits []billing.PaidPeriod // what it takes back and does not charge for itself
+}
+
+// read finds what an invoice charges for the subscription. If there are several periods, the one
+// for the current price counts.
+func read(lines []*stripe.InvoiceLineItem, subscriptionID, priceID string) charged {
 	var found billing.PaidPeriod
+	var charges, credits []billing.PaidPeriod
 	for _, line := range lines {
-		if line.Amount < 0 || !belongsTo(line, subscriptionID) || line.Period == nil || line.Period.End <= line.Period.Start ||
+		if !belongsTo(line, subscriptionID) || line.Period == nil || line.Period.End <= line.Period.Start ||
 			line.Pricing == nil || line.Pricing.PriceDetails == nil || line.Pricing.PriceDetails.Price == nil {
 			continue
 		}
 		period := billing.PaidPeriod{PriceID: line.Pricing.PriceDetails.Price.ID, Through: unix(line.Period.End)}
+		if line.Amount < 0 {
+			credits = append(credits, period)
+			continue
+		}
+		charges = append(charges, period)
 		better := period.Through.After(found.Through)
 		if (period.PriceID == priceID) != (found.PriceID == priceID) {
 			better = period.PriceID == priceID
@@ -76,7 +106,11 @@ func servicePeriod(lines []*stripe.InvoiceLineItem, subscriptionID, priceID stri
 			found = period
 		}
 	}
-	return found
+	return charged{period: found, credits: slices.DeleteFunc(credits, func(credit billing.PaidPeriod) bool {
+		return slices.ContainsFunc(charges, func(charge billing.PaidPeriod) bool {
+			return charge.PriceID == credit.PriceID && !credit.Through.After(charge.Through)
+		})
+	})}
 }
 
 // belongsTo reports whether the line is for the subscription's own price: its period, or the

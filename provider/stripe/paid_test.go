@@ -39,6 +39,11 @@ func TestSubscriptions_Paid(t *testing.T) {
 	before := periodStart.Add(-30 * 24 * time.Hour)
 	line := func(price string) object { return charge(t, price, periodStart, periodEnd) }
 	last := settled(t, charge(t, "price_1", before, periodStart))
+	// What a switch invoices: a credit for the rest of the old price, and a charge for the new one.
+	rest := func(price string) object { return charge(t, price, observedAt, periodEnd) }
+	switched := func(from, to string) object {
+		return settled(t, rest(from).with(object{"amount": -700}), rest(to))
+	}
 	tests := map[string]struct {
 		invoices []object
 		want     billing.PaidPeriod
@@ -48,12 +53,27 @@ func TestSubscriptions_Paid(t *testing.T) {
 		"nothing":                 {nil, billing.PaidPeriod{}},
 		"an unpaid one is listed": {[]object{settled(t, line("price_1")).with(object{"status": "open"}), last}, billing.PaidPeriod{PriceID: "price_1", Through: periodStart}},
 		"switch": {
-			[]object{settled(t, line("price_0").with(object{"amount": -700}), charge(t, "price_1", observedAt, periodEnd)), last},
+			[]object{switched("price_0", "price_1"), settled(t, line("price_0")), last},
 			billing.PaidPeriod{PriceID: "price_1", Through: periodEnd}},
 		"switch in the classic billing mode": {
-			[]object{settled(t, invoiceItem(line("price_0").with(object{"amount": -700}), true), invoiceItem(charge(t, "price_1", observedAt, periodEnd), true))},
+			[]object{settled(t, invoiceItem(rest("price_0").with(object{"amount": -700}), true), invoiceItem(rest("price_1"), true)), settled(t, line("price_0"))},
 			billing.PaidPeriod{PriceID: "price_1", Through: periodEnd}},
-		"switch that is not paid": {[]object{settled(t, line("price_0"))}, billing.PaidPeriod{PriceID: "price_0", Through: periodEnd}},
+		"two switches": {
+			[]object{switched("price_2", "price_1"), switched("price_0", "price_2"), settled(t, line("price_0"))},
+			billing.PaidPeriod{PriceID: "price_1", Through: periodEnd}},
+		"two switches on one invoice": {
+			[]object{settled(t, rest("price_0").with(object{"amount": -700}), rest("price_2"), rest("price_2").with(object{"amount": -900}), rest("price_1")),
+				settled(t, line("price_0"))},
+			billing.PaidPeriod{PriceID: "price_1", Through: periodEnd}},
+		// Stripe credits what it has invoiced, whether that was paid or not.
+		"switch before the renewal is paid": {
+			[]object{switched("price_0", "price_1"), settled(t, charge(t, "price_0", before, periodStart))},
+			billing.PaidPeriod{PriceID: "price_0", Through: periodStart}},
+		"switch after a switch that was not paid": {
+			[]object{switched("price_2", "price_1"), settled(t, line("price_0"))},
+			billing.PaidPeriod{PriceID: "price_0", Through: periodEnd}},
+		"switch without any payment before": {[]object{switched("price_0", "price_1")}, billing.PaidPeriod{}},
+		"switch that is not paid":           {[]object{settled(t, line("price_0"))}, billing.PaidPeriod{PriceID: "price_0", Through: periodEnd}},
 		"two charges, in any order": {
 			[]object{settled(t, line("price_1"), charge(t, "price_0", periodStart, periodEnd.Add(time.Hour)), line("price_2"))},
 			billing.PaidPeriod{PriceID: "price_1", Through: periodEnd}},

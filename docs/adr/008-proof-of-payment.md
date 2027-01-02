@@ -35,6 +35,12 @@ As long as the subscription is `active` and the invoice of the switch is not pai
 keeps the old plan until its paid period ends, and does not get the new one. If Stripe makes the
 subscription `past_due`, the customer has the default plan.
 
+**The invoice of a switch proves only the difference.** It credits the rest of the old price, which
+Stripe has invoiced and not necessarily received. So it counts only if an earlier paid invoice
+covers the credited time. Otherwise somebody could switch in the hour before a renewal is charged,
+pay a few cents or nothing, and have the whole period. What was paid before still counts then, and
+the new plan starts when the missing invoice is paid too.
+
 **No evidence is a reason of its own.** `payment_unconfirmed` means that Stripe calls the
 subscription active and shows no payment for it. The customer has the default plan, and
 `doctor` reports it, because somebody may have to look at the invoice.

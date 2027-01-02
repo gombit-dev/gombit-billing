@@ -39,7 +39,8 @@ These are assumptions about Stripe that stripe-mock cannot confirm:
   and that the invoice is not `attempted` before;
 - that writing an invoice off makes the subscription `active` again (S31);
 - whether canceling in the Portal sets `cancel_at` or `cancel_at_period_end`;
-- the state after a switch whose payment fails;
+- the state after a switch whose payment fails, and after one in the hour before a renewal is
+  charged;
 - what Stripe lists for a deleted customer;
 - whether an account with [Managed Payments](https://docs.stripe.com/payments/managed-payments/set-up)
   uses them for a Checkout session that does not mention them. Then Billing has to turn them off.
