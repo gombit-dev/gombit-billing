@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/internal/atlas", "/examples/gombit-saas"]
+    schedule:
+      interval: weekly
+    ignore:
+      # Updated by hand, with what docs/compatibility.md says about them.
+      - dependency-name: github.com/stripe/stripe-go/*
+      - dependency-name: github.com/gombit-dev/gombit
+  - package-ecosystem: npm
+    directory: /examples/gombit-saas/frontend
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

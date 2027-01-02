@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Do not set GOTOOLCHAIN here: setup-go would then install the oldest Go that go.mod allows
+# instead of its toolchain version.
+env:
+  GOPROXY: https://proxy.golang.org|direct
+  ATLAS_VERSION: v1.3.0
+  ATLAS_SHA256: 10d7913e3dce43ab99b8d71534a4cbadaf11a16dc293adf3b91d10e83a0ac70b
+
+jobs:
+  check:
+    name: Lint, vet and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make fmt-check
+      - run: make vet
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.12.2
+          install-only: true
+      - run: make lint
+      - run: make test
+      - run: make race
+      - run: make tidy-check
+
+  integration:
+    name: Databases and stripe-mock (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # docs/compatibility.md lists these versions.
+        include:
+          - { name: oldest, go: 1.26.10, postgres: "postgres:15-alpine", mysql: "mysql:8.4" }
+          - { name: default, go: 1.26.12, postgres: "postgres:16-alpine", mysql: "mysql:8.4" }
+          - { name: newest, go: 1.27.x, postgres: "postgres:19-alpine", mysql: "mysql:9.7" }
+    env:
+      BILLING_TEST_POSTGRES_IMAGE: ${{ matrix.postgres }}
+      BILLING_TEST_MYSQL_IMAGE: ${{ matrix.mysql }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+      - name: Install Atlas
+        run: |
+          curl -sSfo "$RUNNER_TEMP/atlas" "https://release.ariga.io/atlas/atlas-community-linux-amd64-$ATLAS_VERSION"
+          echo "$ATLAS_SHA256  $RUNNER_TEMP/atlas" | sha256sum --check
+          sudo install "$RUNNER_TEMP/atlas" /usr/local/bin/atlas
+      # A missing database, stripe-mock or Atlas fails this job. Nothing is skipped.
+      - run: make test-integration
+
+  example:
+    name: Gombit example
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install Atlas
+        run: |
+          curl -sSfo "$RUNNER_TEMP/atlas" "https://release.ariga.io/atlas/atlas-community-linux-amd64-$ATLAS_VERSION"
+          echo "$ATLAS_SHA256  $RUNNER_TEMP/atlas" | sha256sum --check
+          sudo install "$RUNNER_TEMP/atlas" /usr/local/bin/atlas
+      - run: make test-example
+
+  vuln:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - run: make vuln
+
+  # The one check to require in the branch protection. It fails if any job failed, was
+  # canceled or was skipped.
+  required:
+    name: Required
+    if: always()
+    needs: [check, integration, example, vuln]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<<"$RESULTS"
+        env:
+          RESULTS: ${{ toJSON(needs) }}

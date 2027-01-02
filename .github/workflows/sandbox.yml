@@ -1,0 +1,47 @@
+name: Stripe sandbox
+
+# The example application with the real Stripe, in a sandbox. Somebody starts it by hand,
+# before a release and after an update of stripe-go. Pull requests never get the key.
+#
+# It needs the environment "stripe-sandbox" with the secret BILLING_SANDBOX_STRIPE_KEY: a
+# test key of a sandbox that is used for nothing else. Allow only the main branch to use the
+# environment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stripe-sandbox
+
+# Do not set GOTOOLCHAIN here: setup-go would then install the oldest Go that go.mod allows
+# instead of its toolchain version.
+env:
+  GOPROXY: https://proxy.golang.org|direct
+  STRIPE_CLI_VERSION: 1.57.0
+  STRIPE_CLI_SHA256: 6928521fa1cdffa49948c4aafc56283642b0d8b822ce75db1023686dc6a22458
+
+jobs:
+  sandbox:
+    name: Subscription and renewal
+    runs-on: ubuntu-latest
+    environment: stripe-sandbox
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the Stripe CLI
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/stripe.tar.gz" "https://github.com/stripe/stripe-cli/releases/download/v$STRIPE_CLI_VERSION/stripe_${STRIPE_CLI_VERSION}_linux_x86_64.tar.gz"
+          echo "$STRIPE_CLI_SHA256  $RUNNER_TEMP/stripe.tar.gz" | sha256sum --check
+          sudo tar -xzf "$RUNNER_TEMP/stripe.tar.gz" -C /usr/local/bin stripe
+      # It fails without the key, so a run that is green has talked to Stripe.
+      - run: scripts/test-sandbox.sh --setup
+        env:
+          BILLING_SANDBOX_STRIPE_KEY: ${{ secrets.BILLING_SANDBOX_STRIPE_KEY }}

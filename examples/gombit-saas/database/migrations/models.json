@@ -1,0 +1,92 @@
+{
+  "models": [
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/examples/gombit-saas/internal/project",
+      "type_name": "Project"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/examples/gombit-saas/internal/project",
+      "type_name": "Usage"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Access"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Activation"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "AuditEntry"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Customer"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "InboxEvent"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Offer"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Operation"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "SalesChange"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Subject"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "Subscription"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "AuditEvent"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "Group"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "IdentityLink"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "OneTimeToken"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "Permission"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "RecoveryCode"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "RefreshToken"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "TOTPFactor"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/auth",
+      "type_name": "User"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit/storage/claims",
+      "type_name": "Claim"
+    }
+  ]
+}
