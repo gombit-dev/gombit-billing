@@ -58,6 +58,18 @@ const (
 	PaymentNone PaymentMethod = "none"
 )
 
+// InvoiceState says what became of an invoice. The zero value is unknown.
+type InvoiceState string
+
+// The invoice states.
+const (
+	InvoicePaid InvoiceState = "paid"
+	// InvoicePending means that the provider has not tried to charge it yet.
+	InvoicePending InvoiceState = "pending"
+	// InvoiceFailed means that a charge failed, or that the invoice was voided or written off.
+	InvoiceFailed InvoiceState = "failed"
+)
+
 // Subscription is the provider's current state of one subscription, in neutral
 // terms. Leave a field at its zero value if the provider does not prove it: every
 // zero value denies access.
@@ -71,6 +83,9 @@ type Subscription struct {
 	// still be active.
 	CollectionPaused bool
 	Payment          PaymentMethod
+	// LatestInvoice is what became of the newest invoice. It never proves a payment: that is
+	// SubscriptionItem.Paid.
+	LatestInvoice InvoiceState
 	// InTrial is set during any trial, including one of a single item.
 	InTrial bool
 	// CancelAtPeriodEnd is set if the subscription will not renew.
@@ -82,9 +97,21 @@ type Subscription struct {
 
 // SubscriptionItem is one line of a subscription.
 type SubscriptionItem struct {
-	PriceID   string
-	Quantity  int64
-	PeriodEnd time.Time
+	PriceID  string
+	Quantity int64
+	// PeriodStart and PeriodEnd are the current billing period. A provider starts a period
+	// before it charges for it, so they do not say that anything was paid.
+	PeriodStart time.Time
+	PeriodEnd   time.Time
+	// Paid is the newest service period of this subscription that the customer has paid for.
+	Paid PaidPeriod
+}
+
+// PaidPeriod is proof of a payment, read from an invoice that the provider has settled. The
+// zero value means that there is none.
+type PaidPeriod struct {
+	PriceID string    // what was paid for, which can differ from the item's price now
+	Through time.Time // the end of the service period on the invoice
 }
 
 // SubscriptionList is every subscription of one customer, ended ones included.

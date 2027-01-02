@@ -132,17 +132,12 @@ func (b *Billing) runWith(app *framework.App) {
 		if err := b.store.CheckSchema(ctx); err != nil {
 			log.Error("billing: its tables cannot be read; are all migrations applied?", zap.Error(err))
 		}
+		b.sayIfStopped(ctx, log)
 		running := make(chan struct{})
 		done = running
 		go func() {
 			defer close(running)
-			b.service.Run(ctx, func(err error) {
-				if errors.Is(err, billing.ErrNotActivated) { // normal until the first activation
-					log.Warn("billing: nothing can be sold yet: run `gombit billing activate`", zap.Error(err))
-					return
-				}
-				log.Error("billing: background work failed", zap.Error(err))
-			})
+			b.service.Run(ctx, func(err error) { log.Error("billing: background work failed", zap.Error(err)) })
 		}()
 		return nil
 	})
@@ -154,6 +149,16 @@ func (b *Billing) runWith(app *framework.App) {
 			return errors.New("billing: the background work did not stop in time; another process continues it")
 		}
 	})
+}
+
+// sayIfStopped logs once why nothing can be sold, which is normal until the first activation.
+func (b *Billing) sayIfStopped(ctx context.Context, log *zap.Logger) {
+	if err := b.service.CheckActivation(ctx); errors.Is(err, billing.ErrNotActivated) {
+		log.Warn("billing: nothing can be sold with these settings: run `gombit billing activate`", zap.Error(err))
+	}
+	if sales, err := b.service.Sales(ctx); err == nil && sales.Suspended {
+		log.Warn("billing: sales are suspended: `gombit billing resume-sales` ends that", zap.String("by", sales.Actor), zap.Time("since", sales.ChangedAt))
+	}
 }
 
 type routes struct {
@@ -225,6 +230,8 @@ type billingStatus struct {
 	Canceling     bool             `json:"canceling" doc:"The subscription ends with the paid period"`
 	ReviewNeeded  bool             `json:"review_needed" doc:"An operator has to look at it"`
 	ValidUntil    *time.Time       `json:"valid_until,omitempty" doc:"When a paid plan has to be confirmed again"`
+	PaidThrough   *time.Time       `json:"paid_through,omitempty" doc:"The end of the period that is paid for"`
+	GraceUntil    *time.Time       `json:"grace_until,omitempty" doc:"How long the plan stays after paid_through while the renewal is being charged"`
 	LastConfirmed *time.Time       `json:"last_confirmed,omitempty" doc:"When the provider last confirmed this"`
 	Features      []string         `json:"features" nullable:"false"`
 	Limits        map[string]int64 `json:"limits" doc:"A limit that is missing is not granted"`
@@ -308,8 +315,9 @@ func (r *routes) status(ctx context.Context, _ *struct{}) (*output[billingStatus
 	return private(billingStatus{
 		Plan: string(now.Plan), Status: string(now.Status), Reason: string(now.Reason),
 		Canceling: now.Canceling, ReviewNeeded: now.Quarantined,
-		ValidUntil: optional(now.ValidUntil), LastConfirmed: optional(now.ObservedAt),
-		Features: texts(now.Features()), Limits: limits(now.Limits()),
+		ValidUntil: optional(now.ValidUntil), PaidThrough: optional(now.PaidThrough), GraceUntil: optional(now.GraceUntil),
+		LastConfirmed: optional(now.ObservedAt),
+		Features:      texts(now.Features()), Limits: limits(now.Limits()),
 	}), nil
 }
 
@@ -380,11 +388,11 @@ func (r *routes) manage(ctx context.Context) (billing.SubjectRef, error) {
 }
 
 // fail logs what the user cannot do anything about, and returns the answer. That Billing is
-// off is no reason to log.
+// off, or that an operator has suspended sales, is no reason to log.
 func (r *routes) fail(ctx context.Context, route string, err error) error {
 	answer := Error(ctx, err)
 	var status huma.StatusError
-	off := r.service == nil && errors.Is(err, billing.ErrUnconfigured)
+	off := r.service == nil && errors.Is(err, billing.ErrUnconfigured) || errors.Is(err, billing.ErrSalesSuspended)
 	if !off && errors.As(answer, &status) && status.GetStatus() >= http.StatusInternalServerError {
 		r.log.Error("billing: request failed", zap.String("route", route),
 			zap.String("request_id", framework.GetRequestIDFromContext(ctx)), zap.Error(err))

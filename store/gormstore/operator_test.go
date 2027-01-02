@@ -449,19 +449,43 @@ func TestHealth(t *testing.T) {
 	})
 }
 
-// While nothing can be sold, interrupted checkouts wait. That is no sign of a stuck process.
-func TestHealth_OperationsAreCountedApart(t *testing.T) {
-	forEachShop(t, func(t *testing.T, s *shop) {
-		s.customerOf(t, user)
-		due := s.wantOperation(t, billing.OperationCheckout, billing.OperationOpen, "").DueAt.Time()
+// While nothing can be sold, interrupted checkouts wait. That is no sign of a stuck process,
+// as long as one looks at them.
+func TestHealth_WhileStopped(t *testing.T) {
+	forEachStop(t, func(t *testing.T, s *shop, stop func() func()) {
+		s.provider.Fail(billingtest.OpCreateCheckout, billingtest.Fault{Kind: billing.ProviderUnavailable})
+		_, err := s.Checkout(ctx, buy("click-1"))
+		wantErr(t, err, billing.ErrUnavailable)
+		stop()
+		due := s.wantOperation(t, billing.OperationCheckout, billing.OperationPending, "unavailable").DueAt.Time()
 		s.clock.Advance(time.Hour)
-		if err := s.Deactivate(ctx, operator); err != nil {
+		if got, want := must[billing.Health](t)(s.Health(ctx)), (billing.Health{Due: 1, DueSince: due}); got != want {
+			t.Errorf("health = %+v, want %+v", got, want)
+		}
+		if n, err := s.RecoverOperations(ctx, 10); n != 1 || err != nil {
+			t.Errorf("RecoverOperations = %d, %v", n, err)
+		}
+		if got := must[billing.Health](t)(s.Health(ctx)); got != (billing.Health{}) {
+			t.Errorf("health = %+v, want nothing due", got)
+		}
+	})
+}
+
+func TestHealth_UnconfirmedPayment(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		customerID := s.customerOf(t, user)
+		unpaid := subscribed(billing.StatusActive, customerID)
+		unpaid.Items[0].Paid = billing.PaidPeriod{}
+		s.provider.SetSubscriptions(customerID, unpaid)
+		if err := s.Reconcile(ctx, user, ""); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.RecoverOperations(ctx, 10)
-		wantErr(t, err, billing.ErrNotActivated)
-		if got, want := must[billing.Health](t)(s.Health(ctx)), (billing.Health{DueOperations: 1, DueOperationsSince: due}); got != want {
-			t.Errorf("health = %+v, want %+v", got, want)
+		s.wantPlan(t, "free", billing.ReasonPaymentUnconfirmed)
+		if got := must[billing.Health](t)(s.Health(ctx)); got.UnconfirmedSubjects != 1 || got.LapsedSubjects != 0 {
+			t.Errorf("health = %+v", got)
+		}
+		if got := must[[]billing.SubjectProblem](t)(s.SubjectProblems(ctx, 10)); len(got) != 1 || !got[0].Unconfirmed || got[0].Lapsed {
+			t.Errorf("problems = %+v", got)
 		}
 	})
 }

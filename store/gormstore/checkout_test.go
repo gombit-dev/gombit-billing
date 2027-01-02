@@ -176,8 +176,8 @@ func (s *shop) wantOperation(t testing.TB, kind billing.OperationKind, state bil
 func subscribed(status billing.SubscriptionStatus, customerID string) billing.Subscription {
 	return billing.Subscription{
 		ID: "sub_1", CustomerID: customerID, Mode: billing.ModeTest, Status: status,
-		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: "price_month", Quantity: 1, PeriodEnd: start.Add(30 * day)}},
+		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem("price_month", start, start.Add(30*day))},
 	}
 }
 
@@ -783,10 +783,7 @@ func TestRecoverOperations_Stops(t *testing.T) {
 			t.Errorf("outage: RecoverOperations = %d, %v, want both tried", n, err)
 		}
 
-		s.provider.SetFingerprint("rotated")
-		_, err := s.process(t, nil).RecoverOperations(ctx, 10)
-		wantErr(t, err, billing.ErrNotActivated)
-		_, err = s.RecoverOperations(ctx, 0)
+		_, err := s.RecoverOperations(ctx, 0)
 		wantErr(t, err, billing.ErrInvalidRequest)
 	})
 }

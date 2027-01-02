@@ -15,7 +15,10 @@ The first version, planned as v0.1.0. It has not been used with real customers.
 - A strict catalog of plans and offers, and server-side checks of features and limits.
 - Hosted Stripe Checkout and Portal, for one monthly or yearly card subscription per customer.
 - A verified webhook and reconciliation, which decide from Stripe's current state.
-- A store for SQLite, PostgreSQL and MySQL through GORM, with nine tables.
+- A store for SQLite, PostgreSQL and MySQL through GORM, with ten tables.
+- Paid plans only for what a paid invoice covers, with a grace of three hours while Stripe charges
+  a renewal.
+- A way to stop all new sales at once, whatever version of the application is running.
 - The Gombit integration with routes, background work and the commands `gombit billing …`.
 - An example application, and guides for [operations](docs/operations.md) and
   [security](docs/security.md).

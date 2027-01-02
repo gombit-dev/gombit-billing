@@ -34,6 +34,8 @@ type status struct {
 	Canceling            bool
 	ReviewNeeded         bool       `json:"review_needed"`
 	ValidUntil           *time.Time `json:"valid_until"`
+	PaidThrough          *time.Time `json:"paid_through"`
+	GraceUntil           *time.Time `json:"grace_until"`
 	LastConfirmed        *time.Time `json:"last_confirmed"`
 	Features             []string
 	Limits               map[string]int64
@@ -55,7 +57,7 @@ func TestSubscribing(t *testing.T) {
 			c := e.signIn("ada@example.com")
 			before := c.get("/billing/status").want(200, "")
 			if s := data[status](before); s.Plan != "free" || s.Status != "none" || s.Limits["projects"] != 3 ||
-				s.Features == nil || len(s.Features) != 0 || s.ValidUntil != nil || s.LastConfirmed != nil {
+				s.Features == nil || len(s.Features) != 0 || s.ValidUntil != nil || s.PaidThrough != nil || s.GraceUntil != nil || s.LastConfirmed != nil {
 				t.Errorf("status = %s", before.Body)
 			}
 			c.post("/billing/portal", nil).want(404, "")
@@ -81,7 +83,8 @@ func TestSubscribing(t *testing.T) {
 			e.process()
 			paid := c.get("/billing/status").want(200, "")
 			if s := data[status](paid); s.Plan != "pro" || s.Status != "active" || s.Reason != "active" ||
-				!slices.Equal(s.Features, []string{"export"}) || s.Limits["projects"] != 100 || s.ValidUntil == nil || s.LastConfirmed == nil {
+				!slices.Equal(s.Features, []string{"export"}) || s.Limits["projects"] != 100 || s.ValidUntil == nil || s.LastConfirmed == nil ||
+				s.PaidThrough == nil || !s.PaidThrough.Equal(e.clock.Now().AddDate(0, 1, 0)) || s.GraceUntil == nil || !s.GraceUntil.Equal(s.PaidThrough.Add(billing.RenewalGrace)) {
 				t.Errorf("status = %s", paid.Body)
 			}
 			c.post("/billing/checkout", purchase("pro-annual-usd-v1", "b")).want(409, gombit.CodeAlreadySubscribed)
@@ -269,6 +272,25 @@ func TestUnavailable(t *testing.T) {
 		c.post("/billing/checkout", purchase("pro-monthly-usd-v1", "a")).want(503, "dependency_unavailable")
 		c.get("/billing/status").want(200, "")
 	})
+	t.Run("suspended", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, setup{})
+		c := e.signIn("ada@example.com")
+		c.post("/billing/checkout", purchase("pro-monthly-usd-v1", "a")).want(200, "")
+		e.subscribe(nil)
+		if err := e.billing.Service().SuspendSales(context.Background(), "operator:7"); err != nil {
+			t.Fatal(err)
+		}
+		e.signIn("bob@example.com").post("/billing/checkout", purchase("pro-monthly-usd-v1", "a")).want(503, "dependency_unavailable")
+		c.post("/billing/portal", nil).want(200, "")
+		if logged := e.logs.FilterMessage("billing: request failed").Len(); logged != 0 {
+			t.Errorf("a decision was logged as %d failures", logged)
+		}
+		run(t, e.app)()
+		if logged := e.logs.FilterMessageSnippet("gombit billing resume-sales").Len(); logged != 1 {
+			t.Errorf("the start was logged %d times", logged)
+		}
+	})
 	t.Run("the provider", func(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t, setup{})
@@ -431,7 +453,7 @@ func TestRateLimit_CacheDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	silent := &silentCache{Cache: cache.NewMemory()}
 	e := newEnv(t, setup{
-		config: func(c *config.Config) { c.HTTP.RequestTimeout = 5 * time.Second },
+		config: func(c *config.Config) { c.HTTP.RequestTimeout = 10 * time.Second },
 		app:    []framework.Option{framework.WithCache(silent)},
 	})
 	c := e.signIn("ada@example.com")

@@ -46,6 +46,9 @@ func New(config Config) (*Service, error) {
 			return nil, err
 		}
 	}
+	if stored, bound := config.Store.Namespace(), config.Bindings.namespace; stored != bound {
+		return nil, fmt.Errorf("%w: the store has the state of %s, and the bindings are for %s", ErrNamespaceMismatch, stored, bound)
+	}
 	if config.Clock == nil {
 		config.Clock = SystemClock{}
 	}
@@ -90,14 +93,42 @@ func (s *Service) Activate(ctx context.Context, actor string) error {
 	return s.CheckActivation(ctx)
 }
 
-// Deactivate stops sales and the Portal until Activate succeeds again. Subscribers keep
-// their access, and background work continues except for interrupted checkouts. It asks
-// neither the provider nor whether the configuration was active.
+// Deactivate ends the activation of this configuration: it stops sales and the Portal until
+// Activate succeeds again. Another version of the application, with another configuration,
+// has an activation of its own. To stop the sales of all of them, use SuspendSales.
 //
-// It is meant for operators, for example after restoring a backup.
+// Subscribers keep their access, and background work continues: whoever has paid on a page
+// that was open already gets the plan. It asks neither the provider nor whether the
+// configuration was active.
 func (s *Service) Deactivate(ctx context.Context, actor string) error {
 	return s.store.Deactivate(ctx, s.fingerprint, actor)
 }
+
+// SuspendSales stops all new sales of the namespace until ResumeSales, for every process and
+// every configuration, including those that are deployed or activated later. Once it returns,
+// nothing new is created at the provider, except by a call that was on its way already.
+//
+// Subscribers keep their access and the Portal, and background work continues. A payment page
+// that is open already can still be paid, and leads to the plan: expire it at the provider if
+// that must not happen.
+func (s *Service) SuspendSales(ctx context.Context, actor string) error {
+	return s.setSales(ctx, true, actor)
+}
+
+// ResumeSales ends SuspendSales. Selling still needs an activated configuration.
+func (s *Service) ResumeSales(ctx context.Context, actor string) error {
+	return s.setSales(ctx, false, actor)
+}
+
+func (s *Service) setSales(ctx context.Context, suspended bool, actor string) error {
+	if err := ValidateActor(actor); err != nil {
+		return err
+	}
+	return s.store.SetSales(ctx, suspended, actor)
+}
+
+// Sales says whether new sales are suspended.
+func (s *Service) Sales(ctx context.Context) (SalesState, error) { return s.store.Sales(ctx) }
 
 // compareSetup returns the differences between the configuration and the provider's, or
 // an error if it could not find out.

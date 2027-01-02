@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gombit-dev/gombit-billing/billing"
+	"github.com/gombit-dev/gombit-billing/billingtest"
 	"github.com/gombit-dev/gombit-billing/store/gormstore"
 )
 
@@ -137,8 +138,8 @@ func (m *scripted) subscription(status billing.SubscriptionStatus, canceling boo
 	customer := m.provider.Checkouts()[0].CustomerID
 	m.provider.SetSubscriptions(customer, billing.Subscription{
 		ID: "sub_1", CustomerID: customer, Mode: billing.ModeTest, Status: status, CancelAtPeriodEnd: canceling,
-		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: m.price, Quantity: 1, PeriodEnd: m.clock.Now().AddDate(0, 1, 0)}},
+		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem(m.price, m.clock.Now(), m.clock.Now().AddDate(0, 1, 0))},
 	})
 	return customer
 }

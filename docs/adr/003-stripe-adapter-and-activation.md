@@ -37,6 +37,13 @@ Checks are only added, so the table also says who activated what and when.
 **Without activation, paid actions stop.** `Portal` and `Checkout` return
 `ErrNotActivated`. Access that customers already have does not change.
 
+**Activation is about one configuration, and not a switch for sales.** Ending it does not reach
+another version of the application that is activated by itself. `Service.SuspendSales` does
+([ADR-007](007-operations.md)). Both have to allow a sale.
+
+**What was sold before is followed up in any case.** Without activation nothing is created at
+Stripe, but open checkouts are still looked at ([ADR-004](004-durable-checkout.md)).
+
 **A sold offer cannot be forgotten.** Activation fails if an offer that was recorded
 before is missing from the catalog or has another price, because its subscribers would
 lose access.
@@ -51,7 +58,7 @@ policy still refuses a subscription it does not understand.
 | --- | --- | --- |
 | Cancellation | on, at the end of the period | customers could not leave, or would lose what they paid for |
 | Switching plans | off, or only to prices of offers on sale | access would end after a switch to an unknown price |
-| Proration | `always_invoice` | access follows a switch at once, and the difference would be charged later or never |
+| Proration | `always_invoice` | the difference would be charged later or never, and the new plan starts when it is paid |
 | Quantity, promotion codes, pausing, keeping a trial | off | the policy gives Free to such subscriptions, or the price is not the offer's |
 | Payment method update | off, or with a payment method configuration that offers only cards | a customer could switch to a method that Billing does not accept. If it is off, nobody can replace an expired card, so turn it on |
 
@@ -114,6 +121,8 @@ unknown currency, or an amount that has no exact ISO 4217 value, fails activatio
   customers cannot open the Portal through the application, and so cannot cancel
   there. Activate right after a deployment that changes one of these settings. The
   link that Stripe offers for its own Portal login is not affected.
+- Activation also reads one invoice, because the evidence of payments needs that permission
+  ([ADR-008](008-proof-of-payment.md)).
 - The Portal settings apply to every subscription it shows. Use a separate Portal
   configuration for Billing.
 - A repeated Checkout request must send the same URLs. If the configured URLs change

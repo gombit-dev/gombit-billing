@@ -66,7 +66,7 @@ func (s *Store) access(db *gorm.DB, ref billing.SubjectRef) (billing.Access, err
 		Plan: billing.PlanKey(row.PlanKey), Offer: billing.OfferKey(row.OfferKey), SubscriptionID: string(row.SubscriptionID),
 		Status: billing.SubscriptionStatus(row.Status), Reason: billing.AccessReason(row.Reason),
 		Quarantined: row.Quarantined, Canceling: row.Canceling,
-		PaidThrough: row.PaidThrough.Time(), ValidUntil: row.ValidUntil.Time(), ObservedAt: row.ObservedAt.Time(),
+		PaidThrough: row.PaidThrough.Time(), GraceUntil: row.GraceUntil.Time(), ValidUntil: row.ValidUntil.Time(), ObservedAt: row.ObservedAt.Time(),
 	}, nil
 }
 
@@ -263,7 +263,8 @@ func (s *Store) saveAccess(tx *gorm.DB, subjectID ASCII, access billing.Access, 
 		SubjectID: subjectID, Namespace: s.namespace,
 		PlanKey: ASCII(access.Plan), OfferKey: ASCII(access.Offer), SubscriptionID: ASCII(access.SubscriptionID),
 		Status: ASCII(access.Status), Reason: ASCII(access.Reason), Quarantined: access.Quarantined, Canceling: access.Canceling,
-		PaidThrough: micros(access.PaidThrough), ValidUntil: micros(access.ValidUntil), ObservedAt: micros(access.ObservedAt),
+		PaidThrough: micros(access.PaidThrough), GraceUntil: micros(access.GraceUntil),
+		ValidUntil: micros(access.ValidUntil), ObservedAt: micros(access.ObservedAt),
 		Generation: 1, UpdatedAt: now,
 	}
 	// The subject's row is locked by now, so nobody else writes this one.

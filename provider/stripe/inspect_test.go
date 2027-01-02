@@ -240,3 +240,12 @@ func TestInspect_FailuresAreNotResults(t *testing.T) {
 		}
 	}
 }
+
+// Without this permission Billing could sell, and would never see that anybody has paid.
+func TestInspect_NeedsInvoices(t *testing.T) {
+	a, p := newAPI(t)
+	validAccount(t, a)
+	a.on("GET /v1/invoices", 403, failure("invalid_request_error", ""))
+	_, err := p.Inspect(ctx, []string{"price_1"})
+	wantKind(t, err, billing.ProviderMisconfigured)
+}

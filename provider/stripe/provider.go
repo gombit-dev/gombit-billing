@@ -31,6 +31,8 @@ const (
 	requestTimeout = 20 * time.Second
 
 	pageSize = 100
+	// invoicePage is enough to find the newest payment at once.
+	invoicePage = 10
 	// maxPages is far more than one customer or operation can fill.
 	maxPages = 20
 )

@@ -17,6 +17,11 @@ type Entitlements struct {
 	Reason      AccessReason
 	Quarantined bool
 	Canceling   bool
+	// PaidThrough is when the paid period ends, and GraceUntil how long the plan stays after
+	// that while a renewal is being charged. Both are zero on the default plan, and
+	// GraceUntil also if there is no such time.
+	PaidThrough time.Time
+	GraceUntil  time.Time
 	ValidUntil  time.Time // zero on the default plan, which does not expire
 	ObservedAt  time.Time // when the provider last confirmed the state, or zero
 

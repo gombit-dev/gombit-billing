@@ -615,6 +615,107 @@ func TestEntitlements_DatabaseError(t *testing.T) {
 }
 
 // The period ends, and the provider needs a moment to start the next one.
+// renewing is a subscription right after the end of a paid period: the next one has begun,
+// and its invoice is not charged yet.
+func renewing(customerID string, end time.Time) billing.Subscription {
+	s := subscribed(billing.StatusActive, customerID)
+	s.LatestInvoice = billing.InvoicePending
+	s.Items[0].PeriodStart, s.Items[0].PeriodEnd = end, end.Add(30*day)
+	return s
+}
+
+// The plan outlives the paid period for three hours at most, and only as long as nothing
+// speaks against the payment.
+func TestRenewal_GraceEnds(t *testing.T) {
+	end := start.Add(30 * day)
+	for name, test := range map[string]struct {
+		change func(*billing.Subscription)
+		reason billing.AccessReason
+	}{
+		"past due": {func(s *billing.Subscription) {
+			s.Status, s.LatestInvoice = billing.StatusPastDue, billing.InvoiceFailed
+		}, billing.ReasonDelinquent},
+		"payment failed":    {func(s *billing.Subscription) { s.LatestInvoice = billing.InvoiceFailed }, billing.ReasonPeriodElapsed},
+		"card removed":      {func(s *billing.Subscription) { s.Payment = billing.PaymentNone }, billing.ReasonPeriodElapsed},
+		"another price now": {func(s *billing.Subscription) { s.Items[0].PriceID = "price_year" }, billing.ReasonPeriodElapsed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forEachShop(t, func(t *testing.T, s *shop) {
+				customerID := s.subscriber(t)
+				s.clock.Advance(30*day + time.Minute)
+				s.provider.SetSubscriptions(customerID, renewing(customerID, end))
+				if err := s.Reconcile(ctx, user, ""); err != nil {
+					t.Fatal(err)
+				}
+				s.wantPlan(t, "pro", billing.ReasonRenewalPending)
+
+				bad := renewing(customerID, end)
+				test.change(&bad)
+				s.provider.SetSubscriptions(customerID, bad)
+				s.clock.Advance(time.Minute)
+				s.receive(t, "evt_1", "invoice.payment_failed", customerID)
+				s.processed(t, 1)
+				if got := s.wantPlan(t, "free", test.reason); !got.GraceUntil.IsZero() || !got.PaidThrough.IsZero() {
+					t.Errorf("entitlements = %+v", got)
+				}
+			})
+		})
+	}
+}
+
+// Nothing that fails can make the grace longer.
+func TestRenewal_OutageDoesNotExtendTheGrace(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		customerID := s.subscriber(t)
+		end := start.Add(30 * day)
+		s.clock.Advance(30*day - time.Hour)
+		if err := s.Reconcile(ctx, user, ""); err != nil {
+			t.Fatal(err)
+		}
+		s.provider.SetSubscriptions(customerID, renewing(customerID, end))
+		s.clock.Advance(time.Hour + time.Minute)
+		if err := s.Reconcile(ctx, user, ""); err != nil { // the last answer for a while
+			t.Fatal(err)
+		}
+		for s.clock.Now().Before(end.Add(3 * time.Hour)) {
+			s.wantPlan(t, "pro", billing.ReasonRenewalPending)
+			s.provider.Fail(billingtest.OpSubscriptions, billingtest.Fault{Kind: billing.ProviderUnavailable})
+			wantErr(t, s.Reconcile(ctx, user, ""), billing.ErrUnavailable)
+			s.clock.Advance(min(10*time.Minute, end.Add(3*time.Hour).Sub(s.clock.Now())))
+		}
+		s.wantPlan(t, "free", billing.ReasonPeriodElapsed)
+
+		// The provider answers again, and has still not charged.
+		if err := s.Reconcile(ctx, user, ""); err != nil {
+			t.Fatal(err)
+		}
+		s.wantPlan(t, "free", billing.ReasonPeriodElapsed)
+		s.clock.Advance(time.Hour)
+		if got := must[billing.Health](t)(s.Health(ctx)); got.FailingSubjects != 0 || got.LapsedSubjects != 0 {
+			t.Errorf("health = %+v", got)
+		}
+	})
+}
+
+// An operator sees a plan that ended in the grace, because nothing was heard any more.
+func TestRenewal_LapsedInTheGrace(t *testing.T) {
+	forEachShop(t, func(t *testing.T, s *shop) {
+		customerID := s.subscriber(t)
+		s.provider.SetSubscriptions(customerID, renewing(customerID, start.Add(30*day)))
+		s.clock.Advance(30*day + time.Minute)
+		if err := s.Reconcile(ctx, user, ""); err != nil {
+			t.Fatal(err)
+		}
+		s.clock.Advance(4 * time.Hour)
+		if got := must[billing.Health](t)(s.Health(ctx)); got.LapsedSubjects != 1 {
+			t.Errorf("health = %+v, want one lapsed", got)
+		}
+		if got := must[[]billing.SubjectProblem](t)(s.SubjectProblems(ctx, 10)); len(got) != 1 || !got[0].Lapsed {
+			t.Errorf("problems = %+v, want one lapsed", got)
+		}
+	})
+}
+
 func TestReconcileDue_Renewal(t *testing.T) {
 	forEachShop(t, func(t *testing.T, s *shop) {
 		customerID := s.subscriber(t)
@@ -632,36 +733,43 @@ func TestReconcileDue_Renewal(t *testing.T) {
 				t.Fatalf("ReconcileDue = %d, %v", n, err)
 			}
 		}
-		if got := s.wantPlan(t, "pro", billing.ReasonActive); !got.ValidUntil.Equal(end) {
-			t.Fatalf("valid until %v, want the end of the period", got.ValidUntil)
+		if got := s.wantPlan(t, "pro", billing.ReasonActive); !got.PaidThrough.Equal(end) || !got.GraceUntil.Equal(end.Add(3*time.Hour)) || !got.ValidUntil.Equal(got.GraceUntil) {
+			t.Fatalf("paid through %v, grace until %v, valid until %v", got.PaidThrough, got.GraceUntil, got.ValidUntil)
 		}
 		s.clock.Advance(end.Sub(s.clock.Now()) - time.Microsecond)
 		s.wantPlan(t, "pro", billing.ReasonActive)
 		s.clock.Advance(time.Microsecond)
-		s.wantPlan(t, "free", billing.ReasonPeriodElapsed)
+		s.wantPlan(t, "pro", billing.ReasonRenewalPending)
 		if err := s.Reconcile(ctx, user, ""); err != nil { // not a moment after the end
 			t.Fatal(err)
 		}
 
+		// The provider starts the new period at once, and charges for it an hour later. No
+		// webhook says so.
+		s.provider.SetSubscriptions(customerID, renewing(customerID, end))
 		var waits []time.Duration
-		for range 4 {
+		for s.clock.Now().Before(end.Add(time.Hour)) {
 			wait := s.subject(t).NextSyncAt.Time().Sub(s.clock.Now())
 			waits = append(waits, wait)
 			s.clock.Advance(wait)
 			if n, err := s.ReconcileDue(ctx, 10); n != 1 || err != nil {
 				t.Fatalf("ReconcileDue = %d, %v", n, err)
 			}
-			s.wantPlan(t, "free", billing.ReasonPeriodElapsed)
+			if got := s.wantPlan(t, "pro", billing.ReasonRenewalPending); !got.PaidThrough.Equal(end) || !got.ValidUntil.Equal(end.Add(3*time.Hour)) {
+				t.Fatalf("paid through %v, valid until %v: waiting is no payment", got.PaidThrough, got.ValidUntil)
+			}
 		}
-		if want := []time.Duration{10 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}; !slices.Equal(waits, want) {
-			t.Errorf("waits = %v, want %v", waits, want)
+		if want := []time.Duration{10 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}; !slices.Equal(waits[:4], want) || slices.Max(waits) != 15*time.Minute {
+			t.Errorf("waits = %v, want %v and never more than 15 minutes", waits, want)
 		}
-		renewed := subscribed(billing.StatusActive, customerID)
-		renewed.Items[0].PeriodEnd = end.Add(30 * day)
+		renewed := renewing(customerID, end)
+		renewed.LatestInvoice, renewed.Items[0].Paid.Through = billing.InvoicePaid, end.Add(30*day)
 		s.provider.SetSubscriptions(customerID, renewed)
 		s.clock.Advance(s.subject(t).NextSyncAt.Time().Sub(s.clock.Now()))
 		must[int](t)(s.ReconcileDue(ctx, 10))
-		s.wantPlan(t, "pro", billing.ReasonActive)
+		if got := s.wantPlan(t, "pro", billing.ReasonActive); !got.PaidThrough.Equal(end.Add(30 * day)) {
+			t.Errorf("paid through %v", got.PaidThrough)
+		}
 
 		// Scheduled to end, earlier than the period. Then it does.
 		renewed.CancelAt = s.clock.Now().Add(time.Hour)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gombit-dev/gombit-billing/billing"
+	"github.com/gombit-dev/gombit-billing/billingtest"
 )
 
 func TestEntitlements_Lookup(t *testing.T) {
@@ -58,7 +59,9 @@ func TestEntitlements_ExpireWithoutAnyEvent(t *testing.T) {
 	catalog := mustCatalog(t)
 	s := eligible()
 	stale := evaluate(t, observe(s))
-	s.Items[0].PeriodEnd = observedAt.Add(time.Hour)
+	s.Items[0] = billingtest.PaidItem("price_month_v2", lastPeriod, observedAt.Add(time.Hour))
+	renewing := evaluate(t, observe(s))
+	s.CancelAtPeriodEnd = true
 	ending := evaluate(t, observe(s))
 
 	tests := []struct {
@@ -72,6 +75,10 @@ func TestEntitlements_ExpireWithoutAnyEvent(t *testing.T) {
 		{"maximum age reached", stale, observedAt.Add(24 * time.Hour), "free", billing.ReasonStale},
 		{"last instant of the period", ending, observedAt.Add(time.Hour - 1), "pro", billing.ReasonActive},
 		{"period end reached", ending, observedAt.Add(time.Hour), "free", billing.ReasonPeriodElapsed},
+		{"renewal, last instant that is paid", renewing, observedAt.Add(time.Hour - 1), "pro", billing.ReasonActive},
+		{"renewal, not confirmed yet", renewing, observedAt.Add(time.Hour), "pro", billing.ReasonRenewalPending},
+		{"renewal, last instant of the grace", renewing, observedAt.Add(4*time.Hour - 1), "pro", billing.ReasonRenewalPending},
+		{"renewal, never confirmed", renewing, observedAt.Add(4 * time.Hour), "free", billing.ReasonPeriodElapsed},
 		{"other time zone", ending, observedAt.Add(time.Hour).In(time.FixedZone("", -5*3600)), "free", billing.ReasonPeriodElapsed},
 	}
 	for _, tt := range tests {
@@ -96,6 +103,12 @@ func TestEntitlements_InconsistentAccessIsFree(t *testing.T) {
 		"no expiry":              func(a *billing.Access) { a.ValidUntil = time.Time{} },
 		"no paid period":         func(a *billing.Access) { a.PaidThrough = time.Time{} },
 		"valid past paid period": func(a *billing.Access) { a.PaidThrough = observedAt },
+		"grace without a payment": func(a *billing.Access) {
+			a.Reason, a.PaidThrough, a.GraceUntil = billing.ReasonRenewalPending, time.Time{}, observedAt.Add(time.Hour)
+		},
+		"grace that never ends": func(a *billing.Access) {
+			a.PaidThrough, a.GraceUntil = observedAt, observedAt.Add(4*time.Hour)
+		},
 		"valid past maximum age": func(a *billing.Access) { a.ObservedAt = observedAt.Add(-25 * time.Hour) },
 		"no observation":         func(a *billing.Access) { a.ObservedAt = time.Time{} },
 		"removed plan":           func(a *billing.Access) { a.Plan = "gone" },
@@ -105,7 +118,7 @@ func TestEntitlements_InconsistentAccessIsFree(t *testing.T) {
 		access := evaluate(t, observe(eligible()))
 		change(&access)
 		e := mustCatalog(t).Entitlements(access, observedAt)
-		if e.Plan != "free" || e.HasFeature("export") || e.Reason == billing.ReasonActive {
+		if e.Plan != "free" || e.HasFeature("export") || e.Reason == billing.ReasonActive || e.Reason == billing.ReasonRenewalPending {
 			t.Errorf("%s: plan, reason = %s, %s, want a denial", name, e.Plan, e.Reason)
 		}
 		if broken := e.Reason == billing.ReasonMalformed || e.Reason == billing.ReasonUnknownPlan; broken && !e.Quarantined {

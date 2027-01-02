@@ -64,9 +64,10 @@ access: reconciling, retrying and releasing only make Billing ask Stripe again.
 | Command | Does |
 | --- | --- |
 | `doctor [--online]` | checks settings, tables, activation and work that needs a look; fails if there is a problem |
-| `activate` | compares with Stripe and allows sales |
+| `activate`, `deactivate` | compares this configuration with Stripe and allows it to sell, or ends that |
+| `suspend-sales`, `resume-sales` | stops all new sales, whatever the version and configuration ([ADR-007](007-operations.md)) |
 | `reconcile --subject kind:id` | asks Stripe for a subject's current state |
-| `subjects` | lists subjects that are quarantined, failing or lapsed |
+| `subjects` | lists subjects that are quarantined, failing, lapsed or without a confirmed payment |
 | `events list`, `events retry <id>` | shows events, and processes a dead one again |
 | `operations list`, `inspect <id>`, `release <id>` | shows and ends quarantines |
 

@@ -31,6 +31,7 @@ func TestError(t *testing.T) {
 		"other request":    {billing.ErrConflict, 409, "conflict"},
 		"no customer":      {billing.ErrNotFound, 404, "not_found"},
 		"unknown state":    {billing.ErrUnavailable, 503, "dependency_unavailable"},
+		"suspended":        {billing.ErrSalesSuspended, 503, "dependency_unavailable"},
 		"not activated":    {billing.ErrNotActivated, 503, "dependency_unavailable"},
 		"off":              {billing.ErrUnconfigured, 503, "dependency_unavailable"},
 		"provider":         {&billing.ProviderError{Kind: billing.ProviderUnavailable}, 503, "dependency_unavailable"},

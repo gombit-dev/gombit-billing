@@ -21,6 +21,7 @@ func (p *Provider) Subscriptions(ctx context.Context, customerID string) (billin
 	params.Limit = stripe.Int64(pageSize)
 	params.AddExpand("data.default_payment_method")
 	params.AddExpand("data.customer.invoice_settings.default_payment_method")
+	params.AddExpand("data.latest_invoice")
 	subscriptions, err := collect(ctx, c, func(ctx context.Context) *stripe.V1List[*stripe.Subscription] {
 		return p.client.V1Subscriptions.List(ctx, params)
 	})
@@ -32,7 +33,16 @@ func (p *Provider) Subscriptions(ctx context.Context, customerID string) (billin
 	}
 	list := billing.SubscriptionList{Complete: true}
 	for _, s := range subscriptions {
-		list.Items = append(list.Items, normalize(s))
+		subscription := normalize(s)
+		// No other one can grant a plan. Read after the subscription, so that a renewal in
+		// between is at most seen too late.
+		if subscription.Status == billing.StatusActive && len(subscription.Items) == 1 && billing.ValidProviderID(s.ID) {
+			item := &subscription.Items[0]
+			if item.Paid, err = p.paid(ctx, c, s.ID, item.PriceID); err != nil {
+				return billing.SubscriptionList{}, err
+			}
+		}
+		list.Items = append(list.Items, subscription)
 	}
 	return list, nil
 }
@@ -52,6 +62,7 @@ func normalize(s *stripe.Subscription) billing.Subscription {
 		// Pausing collection does not change the status.
 		CollectionPaused: s.PauseCollection != nil,
 		Payment:          paymentMethod(s),
+		LatestInvoice:    invoiceState(s.LatestInvoice),
 		InTrial:          s.Status == stripe.SubscriptionStatusTrialing,
 		// The Portal uses one or the other, depending on the billing mode.
 		CancelAtPeriodEnd: s.CancelAtPeriodEnd, CancelAt: unix(s.CancelAt),
@@ -69,7 +80,7 @@ func normalize(s *stripe.Subscription) billing.Subscription {
 		return subscription
 	}
 	for _, i := range s.Items.Data {
-		item := billing.SubscriptionItem{Quantity: i.Quantity, PeriodEnd: unix(i.CurrentPeriodEnd)}
+		item := billing.SubscriptionItem{Quantity: i.Quantity, PeriodStart: unix(i.CurrentPeriodStart), PeriodEnd: unix(i.CurrentPeriodEnd)}
 		if i.Price != nil {
 			item.PriceID = i.Price.ID
 		}

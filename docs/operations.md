@@ -24,6 +24,8 @@ does so for the example application.
    only cards. Otherwise nobody can replace a card that has expired.
    Turn [retention offers](https://docs.stripe.com/billing/retention/rules) off. Billing cannot
    see these settings, and a discount, a pause or another price would cost the customer the plan.
+   Leave the time until invoices are finalized at Stripe's default of about an hour. Billing waits
+   for the payment of a renewal for [three hours](adr/008-proof-of-payment.md).
 2. Create a [restricted key](https://docs.stripe.com/keys) with the permissions in the
    [README](../README.md#stripe).
 3. Create the webhook endpoint with Billing's API version and events, as the README says.
@@ -53,11 +55,11 @@ without labels.
 | --- | --- | --- |
 | oldest due work older than 5 minutes | `Due`, `DueSince` | nobody runs the background work, or it cannot keep up |
 | events given up | `DeadEvents` | a failure that lasted about a day |
-| oldest due checkout older than 5 minutes | `DueOperations`, `DueOperationsSince` | the same, unless nothing is activated |
 | quarantined operations | `QuarantinedOperations` | nobody knows whether Stripe has created something |
 | quarantined subjects | `QuarantinedSubjects` | a subscription that Billing does not understand, or several |
 | failing subjects | `FailingSubjects` | Stripe or the database did not answer, or refused |
 | lapsed for more than 5 minutes | `LapsedSubjects` | **a paying customer may have lost the plan** |
+| active without a payment | `UnconfirmedSubjects` | Stripe calls the subscription active and shows no paid invoice for it; the customer has the default plan |
 | events of unknown customers | `UnlinkedEvents` | usually another application on the same Stripe account; after a restore, see [below](#restore-a-backup) |
 
 Watch these outside of Billing too: failed deliveries of the webhook endpoint in Stripe,
@@ -69,7 +71,8 @@ than 5 minutes off, and leases are measured with the application's clock.
 
 ## When something is wrong
 
-**Nothing can be sold.** `doctor` says `PROBLEM activation`. Run `gombit billing activate`:
+**Nothing can be sold.** If `doctor` says `PROBLEM sales`, somebody has suspended them; it says
+who and when. If it says `PROBLEM activation`, run `gombit billing activate`:
 it lists every difference to Stripe. Fix it on the side that is wrong, and repeat.
 
 **A customer paid and still has the free plan.** Run `gombit billing reconcile --subject
@@ -78,6 +81,12 @@ is the problem: look at its deliveries in Stripe. A 400 there means a wrong secr
 payload format or API version; the answer says which. If it prints `paused` or
 `trial_unsupported`, the subscription was paused or has a trial, which Billing does not
 support: end that in Stripe. `doctor` does not report these two.
+
+If it prints `payment_unconfirmed`, Stripe shows no paid invoice for the subscription. Look at
+its invoices there. If the latest one is open, the customer has to pay it. If it was written off
+or voided, the customer has not paid, and the default plan is right: end the subscription, or
+collect the money and mark the invoice as paid. `renewal_pending` is normal for about an hour
+after a renewal.
 
 **Subjects are failing.** `gombit billing subjects` shows the error. `unavailable` and
 `rate_limited` pass by themselves. `misconfigured` means that the key is wrong or lacks a
@@ -95,9 +104,16 @@ it at Stripe to one of your offers, or end it. `unsupported_billing` means that 
 a card, or has several items or seats. Change that in
 Stripe, or cancel it at the end of the period. Then run `gombit billing reconcile --subject …`.
 
-**A customer removed the card.** Do nothing. The plan stays until the paid period ends. If the
-subscription renews, Stripe cannot charge for it, and the customer has the default plan until
-they add a card in the Portal and the invoice is paid.
+**A customer removed the card.** Do nothing. The plan stays until the paid period ends, and not
+longer. The customer has the default plan then, until they add a card in the Portal and the
+invoice is paid.
+
+**A switch to another plan was not paid.** The customer keeps the old plan for as long as it is
+paid and Stripe calls the subscription active. If it is `past_due`, they have the default plan
+until the invoice is paid.
+
+**You refunded a payment.** That does not end the plan, since the invoice stays paid. Cancel the
+subscription in Stripe as well.
 
 **An operation is quarantined.** `gombit billing operations inspect <id>` shows what is
 known. In Stripe, search for the operation's ID: it is in the metadata of everything that
@@ -111,16 +127,28 @@ itself. After fixing the cause, run `gombit billing events retry <id>`, so that 
 **Stripe cannot be reached.** Do nothing. Subscribers keep their plan for up to 24 hours
 after the last answer. Nobody can subscribe meanwhile.
 
-**Sales have to stop now.** Run `gombit billing deactivate`. Payment pages that customers have
-already opened still work for up to 24 hours: [expire them](#expire-open-payment-pages) if that
-matters. Subscribers keep their plan. The
-Portal is closed too, so customers cannot cancel in the application; do not leave it like
-that. `gombit billing activate` opens both again. Each configuration is activated by itself:
-if two versions with different offers or keys are running, run it with the settings of both.
+**Sales have to stop now.** Run `gombit billing suspend-sales`. It works with the settings of any
+version, and for all of them at once: also for those that are deployed or activated later. Only
+`gombit billing resume-sales` ends it.
+
+Subscribers keep their plan, and everything in the background goes on. Payment pages that
+customers have already opened still work for up to 24 hours, and who pays there gets the plan:
+[expire them](#expire-open-payment-pages) if that must not happen.
+
+The Portal stays open, so that customers can cancel. If it allows switching plans, that still
+works too. To stop it, turn switching off in Stripe, or close the Portal with `gombit billing
+deactivate`. Customers cannot cancel in the application then, so do not leave it like that.
+
+| | `suspend-sales` | `deactivate` |
+| --- | --- | --- |
+| Stops new checkouts | of every version and configuration | of the configuration it runs with |
+| Stops the Portal | no | yes |
+| Ends with | `resume-sales` | `activate`, which compares everything with Stripe again |
+| Use it | in an emergency, after a restore | when the settings at Stripe are wrong |
 
 ### Expire open payment pages
 
-Deactivating does not close the pages at Stripe. Each one ends 24 hours after it was made, so
+Stopping sales does not close the pages at Stripe. Each one ends 24 hours after it was made, so
 waiting for a day is enough. To do it at once, list them with the
 [Stripe CLI](https://docs.stripe.com/stripe-cli), and expire each one:
 
@@ -196,10 +224,9 @@ whom it has forgotten could pay twice.
 Stop all processes of the application first, then:
 
 1. Restore the database, and apply the migrations if the backup is older.
-2. Run `gombit billing deactivate`.
+2. Run `gombit billing suspend-sales`.
 3. Start the application. Run `gombit billing reconcile --all`, and wait until `gombit
-   billing doctor` shows no due background work, and no problem but the missing activation.
-   Checkouts that wait for the activation are fine.
+   billing doctor` shows no due background work, and no problem but the suspended sales.
 4. Find the customers that the database has forgotten. In Stripe, list the customers that were
    created after the backup, and look for each ID in `billing_customers`. Their events show up
    in `gombit billing events list` with the error `unknown_customer`.
@@ -209,7 +236,7 @@ Stop all processes of the application first, then:
 6. Billing cannot link a forgotten customer again. If they have a subscription, end and refund it
    in Stripe, and ask them to subscribe again. The email address that they entered at the
    checkout is in Stripe. Do this after step 5, so that nobody can subscribe meanwhile.
-7. Run `gombit billing activate`.
+7. Run `gombit billing resume-sales`.
 
 Step 6 is unpleasant. Point-in-time recovery makes it rare. Practise this once with test
 mode before you go live.
@@ -232,7 +259,7 @@ echo "$(( ($(date +%s) - 90 * 86400) * 1000000 ))"
 DELETE FROM billing_inbox WHERE state IN ('done', 'dead') AND completed_at < <cutoff>;
 ```
 
-Keep everything else. `billing_audit` and `billing_activations` are the evidence of who did
+Keep everything else. `billing_audit`, `billing_activations` and `billing_sales_changes` are the evidence of who did
 what, and `billing_operations` protects customers from a repeated request.
 
 ## Delete a user
@@ -279,7 +306,7 @@ DELETE FROM billing_subjects WHERE id = '<subject_id>';
 `BILLING_PROVIDER=none` and removing the code both leave the subscriptions at Stripe alone:
 customers would keep paying for the free plan. In this order:
 
-1. Run `gombit billing deactivate`.
+1. Run `gombit billing suspend-sales`.
 2. [Expire the open payment pages](#expire-open-payment-pages), or wait for 24 hours.
 3. Cancel every subscription in Stripe, now or at the end of its period.
 4. When the last one has ended, look in Stripe once more for subscriptions that are not
@@ -292,7 +319,8 @@ Keep the tables for as long as you have to keep records.
 | Command | `billing.Service` |
 | --- | --- |
 | `activate`, `deactivate` | `Activate`, `Deactivate` |
-| `doctor` | `CheckActivation`, `Health`; `gormstore.Store.CheckSchema`; `CheckSetup` for `--online` |
+| `suspend-sales`, `resume-sales` | `SuspendSales`, `ResumeSales` |
+| `doctor` | `CheckActivation`, `Sales`, `Health`; `gormstore.Store.CheckSchema`; `CheckSetup` for `--online` |
 | `reconcile --subject`, `--all` | `Reconcile`, `ReconcileAll` |
 | `subjects` | `SubjectProblems` |
 | `events list`, `retry` | `Events`, `RetryEvent` |

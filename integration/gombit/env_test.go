@@ -334,8 +334,8 @@ func (e *env) subscribe(change func(*billing.Subscription)) billing.Checkout {
 	checkout := checkouts[len(checkouts)-1]
 	s := billing.Subscription{
 		ID: "sub_1", CustomerID: checkout.CustomerID, Mode: billing.ModeTest, Status: billing.StatusActive,
-		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: "price_month", Quantity: 1, PeriodEnd: e.clock.Now().AddDate(0, 1, 0)}},
+		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem("price_month", e.clock.Now(), e.clock.Now().AddDate(0, 1, 0))},
 	}
 	if change != nil {
 		change(&s)

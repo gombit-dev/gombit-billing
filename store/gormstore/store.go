@@ -48,6 +48,9 @@ func New(db *gorm.DB, namespace billing.Namespace, clock billing.Clock) (*Store,
 	}, nil
 }
 
+// Namespace implements billing.Store.
+func (s *Store) Namespace() billing.Namespace { return s.bound }
+
 var (
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 	codePattern = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)

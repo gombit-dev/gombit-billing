@@ -7,18 +7,20 @@ import (
 	"time"
 
 	"github.com/gombit-dev/gombit-billing/billing"
+	"github.com/gombit-dev/gombit-billing/billingtest"
 )
 
 var (
-	observedAt = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	periodEnd  = observedAt.Add(20 * 24 * time.Hour)
+	observedAt  = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	periodStart = observedAt.Add(-10 * 24 * time.Hour)
+	periodEnd   = observedAt.Add(20 * 24 * time.Hour)
 )
 
 func item(t testing.TB) object {
 	t.Helper()
 	items := official(t, "subscription")["items"].(map[string]any)["data"].([]any)
 	return object(items[0].(map[string]any)).with(object{
-		"current_period_end": periodEnd.Unix(), "current_trial": nil, "price.id": "price_1", "quantity": 1,
+		"current_period_start": periodStart.Unix(), "current_period_end": periodEnd.Unix(), "current_trial": nil, "price.id": "price_1", "quantity": 1,
 	})
 }
 
@@ -32,15 +34,15 @@ func paidSubscription(t testing.TB) object {
 	return official(t, "subscription").with(object{
 		"id": "sub_1", "cancel_at": nil, "cancel_at_period_end": false, "pause_collection": nil, "trial_end": nil,
 		"trial_start": nil, "customer.id": "cus_1", "customer.invoice_settings.default_payment_method": nil,
-		"items": items(item(t)),
+		"items": items(item(t)), "latest_invoice": official(t, "invoice").with(object{"status": "paid", "attempted": true}),
 	})
 }
 
 func TestSubscriptions_Normalization(t *testing.T) {
 	base := billing.Subscription{
 		ID: "sub_1", CustomerID: "cus_1", Mode: billing.ModeTest, Status: billing.StatusActive,
-		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: "price_1", Quantity: 1, PeriodEnd: periodEnd}},
+		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem("price_1", periodStart, periodEnd)},
 	}
 	card := object{"id": "pm_1", "object": "payment_method", "type": "card"}
 	bank := object{"id": "pm_2", "object": "payment_method", "type": "sepa_debit"}
@@ -80,13 +82,14 @@ func TestSubscriptions_Normalization(t *testing.T) {
 		"live":                  {object{"livemode": true}, func(s *billing.Subscription) { s.Mode = billing.ModeLive }, billing.ReasonForeignSubscription},
 		"other customer":        {object{"customer.id": "cus_2"}, func(s *billing.Subscription) { s.CustomerID = "cus_2" }, billing.ReasonForeignSubscription},
 		"two items": {object{"items": items(item(t), item(t).with(object{"price.id": "price_2"}))}, func(s *billing.Subscription) {
-			s.Items = append(s.Items, billing.SubscriptionItem{PriceID: "price_2", Quantity: 1, PeriodEnd: periodEnd})
+			s.Items = append(s.Items, billingtest.PaidItem("price_2", periodStart, periodEnd))
 		}, billing.ReasonUnsupportedBilling},
-		"two seats":     {object{"items": items(item(t).with(object{"quantity": 2}))}, func(s *billing.Subscription) { s.Items[0].Quantity = 2 }, billing.ReasonUnsupportedBilling},
-		"metered":       {object{"items": items(item(t).with(object{"quantity": nil}))}, func(s *billing.Subscription) { s.Items[0].Quantity = 0 }, billing.ReasonUnsupportedBilling},
-		"no items":      {object{"items": items()}, func(s *billing.Subscription) { s.Items = nil }, billing.ReasonUnsupportedBilling},
-		"no price":      {object{"items": items(item(t).with(object{"price": nil}))}, func(s *billing.Subscription) { s.Items[0].PriceID = "" }, billing.ReasonUnknownPrice},
-		"no period end": {object{"items": items(item(t).with(object{"current_period_end": nil}))}, func(s *billing.Subscription) { s.Items[0].PeriodEnd = time.Time{} }, billing.ReasonMalformed},
+		"two seats":       {object{"items": items(item(t).with(object{"quantity": 2}))}, func(s *billing.Subscription) { s.Items[0].Quantity = 2 }, billing.ReasonUnsupportedBilling},
+		"metered":         {object{"items": items(item(t).with(object{"quantity": nil}))}, func(s *billing.Subscription) { s.Items[0].Quantity = 0 }, billing.ReasonUnsupportedBilling},
+		"no items":        {object{"items": items()}, func(s *billing.Subscription) { s.Items = nil }, billing.ReasonUnsupportedBilling},
+		"no price":        {object{"items": items(item(t).with(object{"price": nil}))}, func(s *billing.Subscription) { s.Items[0].PriceID = "" }, billing.ReasonUnknownPrice},
+		"no period start": {object{"items": items(item(t).with(object{"current_period_start": nil}))}, func(s *billing.Subscription) { s.Items[0].PeriodStart = time.Time{} }, billing.ReasonMalformed},
+		"no period end":   {object{"items": items(item(t).with(object{"current_period_end": nil}))}, func(s *billing.Subscription) { s.Items[0].PeriodEnd = time.Time{} }, billing.ReasonMalformed},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -99,6 +102,11 @@ func TestSubscriptions_Normalization(t *testing.T) {
 			want := base
 			want.Items = append([]billing.SubscriptionItem(nil), base.Items...)
 			test.change(&want)
+			if want.Status != billing.StatusActive || len(want.Items) != 1 {
+				for i := range want.Items { // nobody asks, since it cannot grant anything
+					want.Items[i].Paid = billing.PaidPeriod{}
+				}
+			}
 			if !got.Complete || !reflect.DeepEqual(got.Items, []billing.Subscription{want}) {
 				t.Errorf("Subscriptions = %+v\nwant %+v", got, want)
 			}
@@ -143,7 +151,8 @@ func TestSubscriptions_ReadsEveryPage(t *testing.T) {
 	form := a.requests[0].Form
 	if form.Get("customer") != "cus_1" || form.Get("status") != "all" || form.Get("limit") != "100" ||
 		form.Get("expand[0]") != "data.default_payment_method" ||
-		form.Get("expand[1]") != "data.customer.invoice_settings.default_payment_method" {
+		form.Get("expand[1]") != "data.customer.invoice_settings.default_payment_method" ||
+		form.Get("expand[2]") != "data.latest_invoice" {
 		t.Errorf("parameters = %v", form)
 	}
 }

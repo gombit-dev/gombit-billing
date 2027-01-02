@@ -33,6 +33,10 @@ The browser is not trusted. Neither is anything that reaches the webhook without
 | A crash or a lost answer at any point | what exists is looked for before anything is created again | `TestCheckout_CrashAnywhere`, `TestProcessEvents_CrashAnywhere`, `TestCheckout_LostResponses` |
 | A slow worker finishes after a faster one | its result is refused | `TestSync_SlowWorkerCannotOverwrite`, `TestApply_StaleWorkerCannotOverwrite` |
 | Unpaid, paused, trial, unknown price, several subscriptions | the default plan, and a reason | `TestEvaluate_Denies`, `TestSync_StrangeSubscriptions` |
+| Active without a payment: an unpaid renewal or switch, an invoice that was written off | the plan only for what a paid invoice covers, and three hours for a renewal that is being charged | `TestEvaluate_Renewal`, `TestEvaluate_Switch`, `TestEvaluate_UncollectibleInvoice`, `TestRenewal_GraceEnds` |
+| The store belongs to another account, mode or application | the application does not start | `TestNew_StoreOfAnotherNamespace` |
+| Another version sells while sales are suspended | nothing is created, whatever its configuration | `TestSuspendSales_EveryConfiguration`, `TestStopped_CreatesNothing` |
+| A payment on a page from before sales were stopped | the plan, also without a webhook | `TestStopped_PaidCheckoutIsFound` |
 | The database does not answer | 503, and never a plan | `TestEntitlements_DatabaseError`, `TestUnavailable` |
 | Stripe does not answer | the stored plan for at most 24 hours | `TestSync_OutageKeepsAccessUntilItEnds` |
 | More requests at once than a limit allows | the limit holds | `TestLimit_HoldsUnderConcurrency` |
@@ -68,9 +72,14 @@ does not make your application compliant with PCI DSS or any law.
 
 ## Known limits
 
-- Stripe charges about an hour after a period has started, and the new period is granted
-  until then. If webhooks fail as well, a failed payment is noticed within 6 hours, and within
-  24 if Stripe cannot be reached either.
+- Stripe charges about an hour after a period has started. A customer whose last period is paid
+  keeps the plan for up to three hours meanwhile, without evidence of the new payment
+  ([ADR-008](adr/008-proof-of-payment.md)).
+- If webhooks fail, a cancellation at once or a pause is noticed within 6 hours, and within 24 if
+  Stripe cannot be reached either. What was paid for does not last longer because of that.
+- A refund or a dispute does not end a plan. End the subscription in Stripe.
+- While sales are suspended, customers can still switch plans in the Portal if its configuration
+  allows that.
 - The limit of 10 checkouts and Portal visits a minute is not applied while the cache is down.
 - Billing notices a change of the Portal settings in Stripe only at the next
   `doctor --online` or `activate`.

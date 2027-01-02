@@ -25,6 +25,9 @@ var (
 	// ErrNotActivated reports that the current configuration was not verified, so
 	// nothing can be sold with it. See Service.Activate.
 	ErrNotActivated = errors.New("billing: not activated")
+	// ErrSalesSuspended reports that an operator has stopped all new sales of this
+	// namespace. See Service.SuspendSales.
+	ErrSalesSuspended = errors.New("billing: sales are suspended")
 	// ErrNamespaceMismatch reports state that belongs to another merchant account,
 	// mode or application.
 	ErrNamespaceMismatch = errors.New("billing: namespace mismatch")

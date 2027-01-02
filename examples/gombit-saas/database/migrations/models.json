@@ -38,6 +38,10 @@
     },
     {
       "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
+      "type_name": "SalesChange"
+    },
+    {
+      "import_path": "github.com/gombit-dev/gombit-billing/store/gormstore",
       "type_name": "Subject"
     },
     {

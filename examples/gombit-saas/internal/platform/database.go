@@ -39,6 +39,7 @@ func AutoMigrate(db *database.DB) error {
 		&gormstore.InboxEvent{},
 		&gormstore.AuditEntry{},
 		&gormstore.Activation{},
+		&gormstore.SalesChange{},
 		&project.Project{},
 		&project.Usage{},
 	)

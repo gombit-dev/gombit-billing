@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -80,8 +81,12 @@ const lapseNotice = 5 * time.Minute
 const (
 	isFailing     = "billing_subjects.sync_failures > 0"
 	isQuarantined = "billing_access.quarantined = ?"
-	hasLapsed     = "(billing_access.reason = ? AND billing_access.valid_until <= ?)"
+	hasLapsed     = "(billing_access.reason IN ? AND billing_access.valid_until <= ?)"
+	isUnconfirmed = "billing_access.reason = ?"
 )
+
+// granting are the reasons for a paid plan.
+var granting = []string{string(billing.ReasonActive), string(billing.ReasonRenewalPending)}
 
 func (s *Store) subjectsWithAccess(ctx context.Context) *gorm.DB {
 	return s.db.WithContext(ctx).Model(&Subject{}).
@@ -97,7 +102,8 @@ func (s *Store) SubjectProblems(ctx context.Context, limit int) ([]billing.Subje
 	lapsedBefore := micros(s.clock.Now().Add(-lapseNotice))
 	var subjects []Subject
 	if err := s.subjectsWithAccess(ctx).
-		Where(isFailing+" OR "+isQuarantined+" OR "+hasLapsed, true, string(billing.ReasonActive), lapsedBefore).
+		Where(isFailing+" OR "+isQuarantined+" OR "+hasLapsed+" OR "+isUnconfirmed,
+			true, granting, lapsedBefore, string(billing.ReasonPaymentUnconfirmed)).
 		Order("billing_subjects.updated_at DESC, billing_subjects.id").Limit(limit).Find(&subjects).Error; err != nil {
 		return nil, classify("SubjectProblems", err)
 	}
@@ -120,8 +126,9 @@ func (s *Store) SubjectProblems(ctx context.Context, limit int) ([]billing.Subje
 			Subject: billing.SubjectRef{Kind: string(subject.Kind), ID: string(subject.ExternalID)},
 			Plan:    billing.PlanKey(row.PlanKey), Status: billing.SubscriptionStatus(row.Status),
 			Reason: billing.AccessReason(row.Reason), Quarantined: row.Quarantined,
-			Lapsed:   row.Reason == ASCII(billing.ReasonActive) && row.ValidUntil <= lapsedBefore,
-			Failures: subject.SyncFailures, ErrorCode: string(subject.SyncError), NextSync: subject.NextSyncAt.Time(),
+			Lapsed:      slices.Contains(granting, string(row.Reason)) && row.ValidUntil <= lapsedBefore,
+			Unconfirmed: row.Reason == ASCII(billing.ReasonPaymentUnconfirmed),
+			Failures:    subject.SyncFailures, ErrorCode: string(subject.SyncError), NextSync: subject.NextSyncAt.Time(),
 		}
 	}
 	return problems, nil
@@ -135,13 +142,7 @@ func (s *Store) Health(ctx context.Context) (billing.Health, error) {
 	for _, work := range []struct {
 		model  any
 		column string
-		count  *int
-		since  *time.Time
-	}{
-		{&InboxEvent{}, "due_at", &health.Due, &health.DueSince},
-		{&Subject{}, "next_sync_at", &health.Due, &health.DueSince},
-		{&Operation{}, "due_at", &health.DueOperations, &health.DueOperationsSince},
-	} {
+	}{{&InboxEvent{}, "due_at"}, {&Subject{}, "next_sync_at"}, {&Operation{}, "due_at"}} {
 		var due struct {
 			Count  int
 			Oldest *Micros
@@ -150,9 +151,9 @@ func (s *Store) Health(ctx context.Context) (billing.Health, error) {
 			Where("namespace = ? AND "+work.column+" > 0 AND "+work.column+" <= ?", s.namespace, now).Scan(&due).Error; err != nil {
 			return billing.Health{}, classify("Health", err)
 		}
-		*work.count += due.Count
-		if due.Oldest != nil && (work.since.IsZero() || due.Oldest.Time().Before(*work.since)) {
-			*work.since = due.Oldest.Time()
+		health.Due += due.Count
+		if due.Oldest != nil && (health.DueSince.IsZero() || due.Oldest.Time().Before(health.DueSince)) {
+			health.DueSince = due.Oldest.Time()
 		}
 	}
 
@@ -167,7 +168,8 @@ func (s *Store) Health(ctx context.Context) (billing.Health, error) {
 			Where("namespace = ? AND state = ?", s.namespace, string(billing.OperationQuarantined))},
 		{&health.FailingSubjects, s.subjectsWithAccess(ctx).Where(isFailing)},
 		{&health.QuarantinedSubjects, s.subjectsWithAccess(ctx).Where(isQuarantined, true)},
-		{&health.LapsedSubjects, s.subjectsWithAccess(ctx).Where(hasLapsed, string(billing.ReasonActive), lapsedBefore)},
+		{&health.LapsedSubjects, s.subjectsWithAccess(ctx).Where(hasLapsed, granting, lapsedBefore)},
+		{&health.UnconfirmedSubjects, s.subjectsWithAccess(ctx).Where(isUnconfirmed, string(billing.ReasonPaymentUnconfirmed))},
 	} {
 		var count int64
 		if err := number.query.Count(&count).Error; err != nil {

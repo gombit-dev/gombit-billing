@@ -6,14 +6,15 @@ import (
 	"time"
 
 	"github.com/gombit-dev/gombit-billing/billing"
+	"github.com/gombit-dev/gombit-billing/billingtest"
 )
 
 // eligible returns a subscription that grants the pro plan.
 func eligible() billing.Subscription {
 	return billing.Subscription{
 		ID: "sub_1", CustomerID: "cus_1", Mode: billing.ModeTest,
-		Status: billing.StatusActive, Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: "price_month_v2", Quantity: 1, PeriodEnd: periodEnd}},
+		Status: billing.StatusActive, Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem("price_month_v2", lastPeriod, periodEnd)},
 	}
 }
 
@@ -38,7 +39,8 @@ func TestEvaluate_EligibleSubscriptionGrantsItsPlan(t *testing.T) {
 	want := billing.Access{
 		Plan: "pro", Offer: "pro-monthly-usd-v2", SubscriptionID: "sub_1",
 		Status: billing.StatusActive, Reason: billing.ReasonActive,
-		PaidThrough: periodEnd, ValidUntil: observedAt.Add(24 * time.Hour), ObservedAt: observedAt,
+		PaidThrough: periodEnd, GraceUntil: periodEnd.Add(3 * time.Hour),
+		ValidUntil: observedAt.Add(24 * time.Hour), ObservedAt: observedAt,
 	}
 	if access != want {
 		t.Errorf("access = %+v\nwant     %+v", access, want)
@@ -80,7 +82,9 @@ func TestEvaluate_Denies(t *testing.T) {
 
 		{"active with paused collection", change(func(s *billing.Subscription) { s.CollectionPaused = true }), billing.StatusActive, billing.ReasonPaused, false},
 		{"active item trial", change(func(s *billing.Subscription) { s.InTrial = true }), billing.StatusActive, billing.ReasonTrialUnsupported, false},
-		{"period already over", change(func(s *billing.Subscription) { s.Items[0].PeriodEnd = observedAt }), billing.StatusActive, billing.ReasonPeriodElapsed, false},
+		{"period already over", change(func(s *billing.Subscription) {
+			s.Items[0] = billingtest.PaidItem("price_month_v2", lastPeriod, observedAt.Add(-3*time.Hour))
+		}), billing.StatusActive, billing.ReasonPeriodElapsed, false},
 		{"cancellation date reached", change(func(s *billing.Subscription) { s.CancelAt = observedAt }), billing.StatusActive, billing.ReasonPeriodElapsed, false},
 
 		{"invoice collection", change(func(s *billing.Subscription) { s.Collection = billing.CollectionInvoice }), billing.StatusActive, billing.ReasonUnsupportedBilling, true},
@@ -92,6 +96,9 @@ func TestEvaluate_Denies(t *testing.T) {
 		{"quantity of two", change(func(s *billing.Subscription) { s.Items[0].Quantity = 2 }), billing.StatusActive, billing.ReasonUnsupportedBilling, true},
 		{"unknown price", change(func(s *billing.Subscription) { s.Items[0].PriceID = "price_other" }), billing.StatusActive, billing.ReasonUnknownPrice, true},
 		{"missing period end", change(func(s *billing.Subscription) { s.Items[0].PeriodEnd = time.Time{} }), billing.StatusActive, billing.ReasonMalformed, true},
+		{"missing period start", change(func(s *billing.Subscription) { s.Items[0].PeriodStart = time.Time{} }), billing.StatusActive, billing.ReasonMalformed, true},
+		{"nothing was ever paid", change(func(s *billing.Subscription) { s.Items[0].Paid = billing.PaidPeriod{} }), billing.StatusActive, billing.ReasonPaymentUnconfirmed, false},
+		{"paid for an unknown price", change(func(s *billing.Subscription) { s.Items[0].Paid.PriceID = "price_other" }), billing.StatusActive, billing.ReasonUnknownPrice, true},
 		{"missing ID", change(func(s *billing.Subscription) { s.ID = "" }), billing.StatusActive, billing.ReasonMalformed, true},
 		{"another customer", change(func(s *billing.Subscription) { s.CustomerID = "cus_2" }), billing.StatusActive, billing.ReasonForeignSubscription, true},
 		{"another mode", change(func(s *billing.Subscription) { s.Mode = billing.ModeLive }), billing.StatusActive, billing.ReasonForeignSubscription, true},
@@ -133,7 +140,7 @@ func TestEvaluate_IgnoresEndedSubscriptions(t *testing.T) {
 func TestEvaluate_ArchivedOfferKeepsItsPlan(t *testing.T) {
 	for price, plan := range map[string]billing.PlanKey{"price_month_v1": "pro", "price_legacy": "legacy"} {
 		s := eligible()
-		s.Items[0].PriceID = price
+		s.Items[0] = billingtest.PaidItem(price, lastPeriod, periodEnd)
 		if access := evaluate(t, observe(s)); access.Plan != plan {
 			t.Errorf("%s: plan = %q, want %q", price, access.Plan, plan)
 		}
@@ -149,15 +156,17 @@ func TestEvaluate_ValidUntil(t *testing.T) {
 		paidThrough, validUntil time.Time
 	}{
 		{"period end after the maximum age", later, time.Time{}, false, later, observedAt.Add(24 * time.Hour)},
-		{"period end before the maximum age", soon, time.Time{}, false, soon, soon},
+		{"period end before the maximum age", soon, time.Time{}, false, soon, soon.Add(3 * time.Hour)},
 		{"cancel at period end keeps the period", soon, time.Time{}, true, soon, soon},
 		{"cancellation date before period end", later, soon, false, soon, soon},
-		{"cancellation date after period end", soon, later, false, soon, soon},
+		{"cancellation date after period end", soon, later, false, soon, soon.Add(3 * time.Hour)},
+		{"cancellation date during the grace", soon, soon.Add(time.Hour), false, soon, soon.Add(time.Hour)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := eligible()
-			s.Items[0].PeriodEnd, s.CancelAt, s.CancelAtPeriodEnd = tt.periodEnd, tt.cancelAt, tt.cancelAtPeriodEnd
+			s.Items[0] = billingtest.PaidItem("price_month_v2", lastPeriod, tt.periodEnd)
+			s.CancelAt, s.CancelAtPeriodEnd = tt.cancelAt, tt.cancelAtPeriodEnd
 			access, err := billing.Evaluate(mustBindings(t), observe(s))
 			if err != nil {
 				t.Fatal(err)
@@ -200,8 +209,8 @@ func TestEvaluate_RefusesUnusableObservations(t *testing.T) {
 	}
 }
 
-// Whoever removes the card keeps what is paid, and nothing after it. No operator has to
-// look at it.
+// Whoever removes the card keeps what is paid, and nothing after it: the next charge cannot
+// succeed, so there is no grace. No operator has to look at it.
 func TestEvaluate_RemovedCard(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*billing.Subscription)
@@ -211,6 +220,7 @@ func TestEvaluate_RemovedCard(t *testing.T) {
 		"renews":                        {func(*billing.Subscription) {}, observedAt, billing.ReasonActive},
 		"just before the renewal":       {func(*billing.Subscription) {}, periodEnd.Add(-time.Second), billing.ReasonActive},
 		"at the end of the period":      {func(*billing.Subscription) {}, periodEnd, billing.ReasonPeriodElapsed},
+		"the next period has started":   {renew, periodEnd.Add(time.Minute), billing.ReasonPeriodElapsed},
 		"renewal could not be charged":  {func(s *billing.Subscription) { s.Status = billing.StatusPastDue }, observedAt, billing.ReasonDelinquent},
 		"retries are over":              {func(s *billing.Subscription) { s.Status = billing.StatusUnpaid }, observedAt, billing.ReasonDelinquent},
 		"ends with the period":          {func(s *billing.Subscription) { s.CancelAtPeriodEnd = true }, observedAt, billing.ReasonActive},
@@ -227,7 +237,7 @@ func TestEvaluate_RemovedCard(t *testing.T) {
 			if access.Reason != test.want || (access.Plan == "pro") != (test.want == billing.ReasonActive) || access.Quarantined {
 				t.Errorf("access = %+v, want %s without quarantine", access, test.want)
 			}
-			if access.PaidThrough.After(periodEnd) || access.ValidUntil.After(periodEnd) {
+			if access.PaidThrough.After(periodEnd) || access.ValidUntil.After(periodEnd) || !access.GraceUntil.IsZero() {
 				t.Errorf("access = %+v, want nothing after %v", access, periodEnd)
 			}
 		})
@@ -238,6 +248,111 @@ func TestEvaluate_RemovedCard(t *testing.T) {
 		s.Payment, s.CancelAtPeriodEnd = method, true
 		if access := evaluate(t, observe(s)); access.Plan != "free" || !access.Quarantined {
 			t.Errorf("method %q: access = %+v, want quarantine", method, access)
+		}
+	}
+}
+
+// renew starts the next period as Stripe does: the subscription stays active, and the invoice
+// is a draft for about an hour.
+func renew(s *billing.Subscription) {
+	item := &s.Items[0]
+	item.PeriodStart, item.PeriodEnd = item.PeriodEnd, item.PeriodEnd.Add(30*24*time.Hour)
+	s.LatestInvoice = billing.InvoicePending
+}
+
+// A new period is not a paid one. Only the grace bridges the time until the charge, and it
+// never counts as paid.
+func TestEvaluate_Renewal(t *testing.T) {
+	const grace = 3 * time.Hour
+	nextEnd := periodEnd.Add(30 * 24 * time.Hour)
+	for name, test := range map[string]struct {
+		change func(*billing.Subscription)
+		after  time.Duration // since the end of the paid period
+		want   billing.AccessReason
+	}{
+		"not charged yet":              {func(*billing.Subscription) {}, time.Minute, billing.ReasonRenewalPending},
+		"the provider starts it late":  {func(s *billing.Subscription) { *s = eligible() }, time.Minute, billing.ReasonRenewalPending},
+		"no invoice for it yet":        {func(s *billing.Subscription) { s.LatestInvoice = billing.InvoicePaid }, time.Minute, billing.ReasonRenewalPending},
+		"last moment of the grace":     {func(*billing.Subscription) {}, grace - 1, billing.ReasonRenewalPending},
+		"the grace is over":            {func(*billing.Subscription) {}, grace, billing.ReasonPeriodElapsed},
+		"still not charged days later": {func(*billing.Subscription) {}, 72 * time.Hour, billing.ReasonPeriodElapsed},
+		"paid":                         {func(s *billing.Subscription) { s.Items[0].Paid.Through, s.LatestInvoice = nextEnd, billing.InvoicePaid }, time.Hour, billing.ReasonActive},
+		"the charge failed": {func(s *billing.Subscription) {
+			s.Status, s.LatestInvoice = billing.StatusPastDue, billing.InvoiceFailed
+		}, time.Hour, billing.ReasonDelinquent},
+		"failed, and still active":      {func(s *billing.Subscription) { s.LatestInvoice = billing.InvoiceFailed }, time.Minute, billing.ReasonPeriodElapsed},
+		"invoice in an unknown state":   {func(s *billing.Subscription) { s.LatestInvoice = "" }, time.Minute, billing.ReasonPeriodElapsed},
+		"paid, but without proof":       {func(s *billing.Subscription) { s.LatestInvoice = billing.InvoicePaid }, grace, billing.ReasonPaymentUnconfirmed},
+		"another plan from now on":      {func(s *billing.Subscription) { s.Items[0].PriceID = "price_year" }, time.Minute, billing.ReasonPeriodElapsed},
+		"the period before was unpaid":  {func(s *billing.Subscription) { s.Items[0].Paid.Through = lastPeriod }, time.Minute, billing.ReasonPaymentUnconfirmed},
+		"first period, nothing is paid": {func(s *billing.Subscription) { s.Items[0].Paid = billing.PaidPeriod{} }, time.Minute, billing.ReasonPaymentUnconfirmed},
+		"ended before it was charged":   {func(s *billing.Subscription) { s.CancelAt = periodEnd.Add(time.Minute) }, time.Minute, billing.ReasonPeriodElapsed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := eligible()
+			renew(&s)
+			test.change(&s)
+			observation := observe(s)
+			observation.ObservedAt = periodEnd.Add(test.after)
+			access := evaluate(t, observation)
+			granted := test.want == billing.ReasonActive || test.want == billing.ReasonRenewalPending
+			if access.Reason != test.want || (access.Plan == "pro") != granted || access.Quarantined {
+				t.Fatalf("access = %+v, want %s", access, test.want)
+			}
+			switch test.want {
+			case billing.ReasonActive:
+				if !access.PaidThrough.Equal(nextEnd) {
+					t.Errorf("paid through %v, want %v", access.PaidThrough, nextEnd)
+				}
+			case billing.ReasonRenewalPending:
+				if !access.PaidThrough.Equal(periodEnd) || !access.GraceUntil.Equal(periodEnd.Add(grace)) || !access.ValidUntil.Equal(access.GraceUntil) {
+					t.Errorf("access = %+v, want it paid through %v, and %v of grace", access, periodEnd, grace)
+				}
+			default:
+				if !access.PaidThrough.IsZero() || !access.GraceUntil.IsZero() || !access.ValidUntil.IsZero() {
+					t.Errorf("a denial has times: %+v", access)
+				}
+			}
+			if got := mustCatalog(t).Entitlements(access, observation.ObservedAt); got.HasFeature("export") != granted || got.Reason != test.want {
+				t.Errorf("entitlements = %+v, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+// Writing off an invoice makes a subscription active again at Stripe, and pays nothing.
+func TestEvaluate_UncollectibleInvoice(t *testing.T) {
+	s := eligible()
+	s.LatestInvoice = billing.InvoiceFailed
+	s.Items[0].Paid = billing.PaidPeriod{PriceID: "price_month_v2", Through: lastPeriod}
+	if access := evaluate(t, observe(s)); access.Plan != "free" || access.Reason != billing.ReasonPeriodElapsed {
+		t.Errorf("access = %+v, want the free plan", access)
+	}
+}
+
+// A switch counts once it is paid. Until then the plan is the one that was paid for.
+func TestEvaluate_Switch(t *testing.T) {
+	legacy := billing.PaidPeriod{PriceID: "price_legacy", Through: periodEnd}
+	for name, test := range map[string]struct {
+		change func(*billing.Subscription)
+		plan   billing.PlanKey
+		reason billing.AccessReason
+		grace  bool
+	}{
+		"paid":       {func(*billing.Subscription) {}, "pro", billing.ReasonActive, true},
+		"charging":   {func(s *billing.Subscription) { s.Items[0].Paid, s.LatestInvoice = legacy, billing.InvoicePending }, "legacy", billing.ReasonActive, false},
+		"failed":     {func(s *billing.Subscription) { s.Items[0].Paid, s.LatestInvoice = legacy, billing.InvoiceFailed }, "legacy", billing.ReasonActive, false},
+		"past due":   {func(s *billing.Subscription) { s.Items[0].Paid, s.Status = legacy, billing.StatusPastDue }, "free", billing.ReasonDelinquent, false},
+		"never paid": {func(s *billing.Subscription) { s.Items[0].Paid = billing.PaidPeriod{} }, "free", billing.ReasonPaymentUnconfirmed, false},
+	} {
+		s := eligible()
+		test.change(&s)
+		access := evaluate(t, observe(s))
+		if access.Plan != test.plan || access.Reason != test.reason || access.GraceUntil.IsZero() == test.grace {
+			t.Errorf("%s: access = %+v, want %s (%s), grace = %t", name, access, test.plan, test.reason, test.grace)
+		}
+		if got := mustCatalog(t).Entitlements(access, observedAt); got.Plan != test.plan {
+			t.Errorf("%s: entitlements = %+v, want %s", name, got, test.plan)
 		}
 	}
 }
@@ -253,7 +368,8 @@ func TestEvaluate_PaidAccessNeedsEveryFact(t *testing.T) {
 		func(s *billing.Subscription) { s.InTrial = true },
 		func(s *billing.Subscription) { s.Items[0].PriceID = "price_other" },
 		func(s *billing.Subscription) { s.Items[0].Quantity = 3 },
-		func(s *billing.Subscription) { s.Items[0].PeriodEnd = observedAt.Add(-time.Hour) },
+		func(s *billing.Subscription) { s.Items[0].PeriodEnd = observedAt.Add(-4 * time.Hour) },
+		func(s *billing.Subscription) { s.Items[0].Paid = billing.PaidPeriod{} },
 		func(s *billing.Subscription) { s.CustomerID = "cus_2" },
 		func(s *billing.Subscription) { s.Mode = billing.ModeLive },
 	}
@@ -269,7 +385,7 @@ func TestEvaluate_PaidAccessNeedsEveryFact(t *testing.T) {
 			t.Fatal(err)
 		}
 		if paid := access.Plan != "free"; paid != (mask == 0) {
-			t.Fatalf("mask %010b: plan = %q", mask, access.Plan)
+			t.Fatalf("mask %011b: plan = %q", mask, access.Plan)
 		}
 	}
 }

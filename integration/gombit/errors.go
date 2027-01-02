@@ -48,7 +48,7 @@ func Error(ctx context.Context, err error) error {
 		answer = contract.Authorization("the current plan does not include this")
 		answer.Body.Code = CodePlanRequired
 	// Before the others: a lost race can also match a more specific error.
-	case errors.Is(err, billing.ErrUnavailable), errors.Is(err, billing.ErrNotActivated),
+	case errors.Is(err, billing.ErrUnavailable), errors.Is(err, billing.ErrNotActivated), errors.Is(err, billing.ErrSalesSuspended),
 		errors.Is(err, billing.ErrUnconfigured), errors.As(err, &failure):
 		answer = unavailable
 	case errors.Is(err, billing.ErrUnknownOffer), errors.Is(err, billing.ErrOfferArchived):

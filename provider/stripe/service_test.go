@@ -171,6 +171,7 @@ func TestService_Webhook(t *testing.T) {
 	}
 
 	end := now.Add(30 * 24 * time.Hour).Unix()
+	a.on("GET /v1/invoices", 200, list(false, settled(t, charge(t, "price_1", now, now.Add(30*24*time.Hour)))))
 	paid := func() object {
 		return paidSubscription(t).with(object{"items": items(item(t).with(object{"current_period_end": end}))})
 	}

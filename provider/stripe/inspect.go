@@ -13,7 +13,7 @@ import (
 )
 
 // Inspect implements billing.Provider. It only reads. A restricted key needs read
-// access to the account, prices, products, and Portal and payment method settings.
+// access to the account, invoices, prices, products, and Portal and payment method settings.
 func (p *Provider) Inspect(ctx context.Context, priceIDs []string) (billing.ProviderSetup, error) {
 	c := call{name: "Inspect"}
 	account, err := p.client.V1Accounts.Retrieve(ctx, nil)
@@ -34,6 +34,12 @@ func (p *Provider) Inspect(ctx context.Context, priceIDs []string) (billing.Prov
 	}
 	if setup.Portal, err = p.portal(ctx, c); err != nil {
 		return billing.ProviderSetup{}, err
+	}
+	// A key that may not read invoices could sell, and would never see a payment.
+	params := &stripe.InvoiceListParams{}
+	params.Limit = stripe.Int64(1)
+	if err := p.client.V1Invoices.List(ctx, params).Err(); err != nil {
+		return billing.ProviderSetup{}, c.failed(err)
 	}
 	return setup, nil
 }

@@ -10,12 +10,18 @@ import (
 // MaxAccessAge is the longest that paid access lasts without being confirmed again.
 const MaxAccessAge = 24 * time.Hour
 
+// RenewalGrace is how long a subscriber keeps the plan after the paid period while the
+// provider charges for the next one, which takes Stripe about an hour. It is the only
+// access without proof of a payment. docs/adr/008-proof-of-payment.md has the conditions.
+const RenewalGrace = 3 * time.Hour
+
 // AccessReason says why a subject has the access it has.
 type AccessReason string
 
-// The reasons. ReasonActive is the only one that grants a paid plan.
+// The reasons. ReasonActive and ReasonRenewalPending are the only ones that grant a paid plan.
 const (
-	ReasonActive                AccessReason = "active"
+	ReasonActive                AccessReason = "active"          // the current period is paid
+	ReasonRenewalPending        AccessReason = "renewal_pending" // the last one was; see RenewalGrace
 	ReasonNoSubscription        AccessReason = "no_subscription"
 	ReasonEnded                 AccessReason = "ended"
 	ReasonPaymentIncomplete     AccessReason = "payment_incomplete"
@@ -23,6 +29,7 @@ const (
 	ReasonPaused                AccessReason = "paused"
 	ReasonTrialUnsupported      AccessReason = "trial_unsupported"
 	ReasonPeriodElapsed         AccessReason = "period_elapsed"         // the paid period is over
+	ReasonPaymentUnconfirmed    AccessReason = "payment_unconfirmed"    // active, but without proof of a payment
 	ReasonStale                 AccessReason = "stale"                  // not confirmed recently enough
 	ReasonUnknownStatus         AccessReason = "unknown_status"         // quarantined
 	ReasonUnknownPrice          AccessReason = "unknown_price"          // quarantined
@@ -46,9 +53,12 @@ type Access struct {
 	Quarantined bool
 	// Canceling is set if the subscription is scheduled to end.
 	Canceling bool
-	// PaidThrough is when the confirmed period or the subscription ends, whichever
-	// is first. It is zero unless the access is paid.
+	// PaidThrough is when the period that the customer has paid for ends, or the
+	// subscription if that is earlier. It is zero unless the plan is a paid one.
 	PaidThrough time.Time
+	// GraceUntil is how long the plan stays after PaidThrough while the renewal is being
+	// charged. That is not a payment. It is zero if there is no such time.
+	GraceUntil time.Time
 	// ValidUntil is when paid access stops if nothing confirms it again. Access is
 	// valid strictly before it.
 	ValidUntil time.Time
@@ -136,12 +146,7 @@ func decide(access Access, bindings *Bindings, s Subscription) Access {
 	offer, known := bindings.OfferForPrice(item.PriceID)
 	access.Offer = offer.Key
 
-	paidThrough := item.PeriodEnd.UTC()
-	if !s.CancelAt.IsZero() {
-		paidThrough = earliest(paidThrough, s.CancelAt.UTC())
-	}
-	// Whoever removes the card keeps what is paid. If the subscription renews, the provider
-	// cannot charge for it, and the status says so.
+	// Whoever removes the card keeps what is paid.
 	payable := s.Payment == PaymentCard || s.Payment == PaymentNone
 	quarantine := func(reason AccessReason) { access.Reason, access.Quarantined = reason, true }
 	switch {
@@ -160,20 +165,68 @@ func decide(access Access, bindings *Bindings, s Subscription) Access {
 		quarantine(ReasonUnsupportedBilling)
 	case !known:
 		quarantine(ReasonUnknownPrice)
-	case item.PeriodEnd.IsZero():
+	case item.PeriodStart.IsZero() || item.PeriodEnd.IsZero():
 		quarantine(ReasonMalformed)
 	case s.CollectionPaused:
 		access.Reason = ReasonPaused
 	case s.InTrial:
 		access.Reason = ReasonTrialUnsupported
-	case !paidThrough.After(access.ObservedAt):
-		access.Reason = ReasonPeriodElapsed
+	case item.Paid.Through.IsZero():
+		access.Reason = ReasonPaymentUnconfirmed
 	default:
-		access.Plan, access.Reason = offer.Plan, ReasonActive
-		access.PaidThrough = paidThrough
-		access.ValidUntil = earliest(paidThrough, access.ObservedAt.Add(MaxAccessAge))
+		// The plan is the one that was paid for. It differs from the item's until a switch
+		// is paid.
+		if offer, known = bindings.OfferForPrice(item.Paid.PriceID); !known {
+			quarantine(ReasonUnknownPrice)
+			return access
+		}
+		access.Offer = offer.Key
+		return grant(access, offer.Plan, s, item)
 	}
 	return access
+}
+
+// grant decides how long the payment of item lasts. Nothing but item.Paid moves PaidThrough.
+func grant(access Access, plan PlanKey, s Subscription, item SubscriptionItem) Access {
+	paidThrough := earliest(item.Paid.Through, item.PeriodEnd).UTC()
+	grace := graceUntil(s, item, paidThrough)
+	if !s.CancelAt.IsZero() {
+		paidThrough = earliest(paidThrough, s.CancelAt.UTC())
+	}
+	switch {
+	case paidThrough.After(access.ObservedAt):
+		access.Reason = ReasonActive
+	case grace.After(access.ObservedAt):
+		access.Reason = ReasonRenewalPending
+	case item.Paid.Through.Before(item.PeriodStart), item.Paid.Through.Equal(item.PeriodStart) && s.LatestInvoice == InvoicePaid:
+		// Several periods are not paid, or the provider says that this one is and nothing proves it.
+		access.Reason = ReasonPaymentUnconfirmed
+		return access
+	default:
+		access.Reason = ReasonPeriodElapsed
+		return access
+	}
+	access.Plan, access.PaidThrough, access.GraceUntil = plan, paidThrough, grace
+	access.ValidUntil = earliest(latest(paidThrough, grace), access.ObservedAt.Add(MaxAccessAge))
+	return access
+}
+
+// graceUntil returns the end of the grace after the paid period, or zero if there is none. It
+// is only for a renewal: of the same price, right after a paid period, that is going to be
+// charged or is being charged.
+func graceUntil(s Subscription, item SubscriptionItem, paidThrough time.Time) time.Time {
+	ends := s.CancelAtPeriodEnd || !s.CancelAt.IsZero() && !s.CancelAt.After(item.PeriodEnd)
+	renews := paidThrough.Equal(item.PeriodEnd) && !ends
+	renewed := paidThrough.Equal(item.PeriodStart)
+	charging := s.LatestInvoice == InvoicePending || s.LatestInvoice == InvoicePaid
+	if !renews && !renewed || !charging || s.Payment != PaymentCard || item.Paid.PriceID != item.PriceID {
+		return time.Time{}
+	}
+	until := paidThrough.Add(RenewalGrace)
+	if !s.CancelAt.IsZero() {
+		until = earliest(until, s.CancelAt.UTC())
+	}
+	return until
 }
 
 func earliest(first time.Time, others ...time.Time) time.Time {
@@ -183,4 +236,11 @@ func earliest(first time.Time, others ...time.Time) time.Time {
 		}
 	}
 	return first
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }

@@ -278,29 +278,33 @@ func (c *Catalog) Entitlements(access Access, now time.Time) Entitlements {
 	}
 	key := c.defaultPlan
 	validUntil := time.Time{}
-	if access.Reason == ReasonActive {
+	if access.Reason == ReasonActive || access.Reason == ReasonRenewalPending {
 		offer, known := c.Offer(access.Offer)
-		validUntil = earliest(access.ValidUntil, access.PaidThrough, access.ObservedAt.Add(MaxAccessAge))
+		until := latest(access.PaidThrough, access.GraceUntil)
+		validUntil = earliest(access.ValidUntil, until, access.ObservedAt.Add(MaxAccessAge))
 		switch {
-		case access.Quarantined || access.Status != StatusActive:
+		case access.Quarantined || access.Status != StatusActive || access.GraceUntil.After(access.PaidThrough.Add(RenewalGrace)):
 			access.Reason, access.Quarantined = ReasonMalformed, true
 		case !known || offer.Plan != access.Plan:
 			access.Reason, access.Quarantined = ReasonUnknownPlan, true
-		case !now.Before(access.PaidThrough):
+		case !now.Before(until):
 			access.Reason = ReasonPeriodElapsed
 		case !now.Before(validUntil):
 			access.Reason = ReasonStale
+		case !now.Before(access.PaidThrough):
+			key, access.Reason = access.Plan, ReasonRenewalPending
 		default:
-			key = access.Plan
+			key, access.Reason = access.Plan, ReasonActive
 		}
-		if access.Reason != ReasonActive {
-			validUntil = time.Time{}
-		}
+	}
+	if access.Reason != ReasonActive && access.Reason != ReasonRenewalPending {
+		validUntil, access.PaidThrough, access.GraceUntil = time.Time{}, time.Time{}, time.Time{}
 	}
 	plan, _ := c.Plan(key)
 	return Entitlements{
 		Plan: key, Status: access.Status, Reason: access.Reason,
 		Quarantined: access.Quarantined, Canceling: access.Canceling,
+		PaidThrough: access.PaidThrough, GraceUntil: access.GraceUntil,
 		ValidUntil: validUntil, ObservedAt: access.ObservedAt,
 		features: plan.Features, limits: plan.Limits,
 	}

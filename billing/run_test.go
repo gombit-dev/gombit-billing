@@ -33,6 +33,8 @@ type workStore struct {
 	round    func(*workStore) // changes the store at the start of a round
 }
 
+func (*workStore) Namespace() billing.Namespace { return namespace }
+
 func (s *workStore) ClaimEvent(context.Context, string, time.Duration) (billing.EventLease, error) {
 	s.polls = append(s.polls, time.Now())
 	if s.round != nil {
@@ -69,8 +71,6 @@ func (s *workStore) ReleaseSubject(ctx context.Context, _ billing.SubjectLease, 
 	s.expired = s.expired || ctx.Err() != nil
 	return nil
 }
-
-func (s *workStore) Activated(context.Context, string) (bool, error) { return true, nil }
 
 func (s *workStore) DueOperations(context.Context, int) ([]billing.OperationID, error) {
 	s.listed++

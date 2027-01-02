@@ -346,64 +346,143 @@ func TestSandboxLife(t *testing.T) {
 	}
 }
 
-// What docs/references/stripe.md says about renewals, with Stripe's test clock.
-func TestSandboxRenewal(t *testing.T) {
-	s := newSandbox(t)
+// subscriber is a customer with a monthly subscription at the real Stripe, on a test clock.
+type subscriber struct {
+	*sandbox
+	provider        *stripe.Provider
+	clock, customer string
+}
+
+func (s *sandbox) subscribe() *subscriber {
+	s.t.Helper()
 	provider, err := stripe.New(stripe.Config{
 		Namespace: billing.Namespace{Provider: "stripe", Account: s.setting("ACCOUNT"), Mode: billing.ModeTest, App: "saas"},
 		SecretKey: stripe.Secret(s.key), PortalConfigurationID: s.setting("PORTAL"),
 	})
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	now := time.Now().Truncate(time.Second)
-	at := func(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
-	clock := "/v1/test_helpers/test_clocks/" + s.call("POST", "/v1/test_helpers/test_clocks", "frozen_time="+at(now)).id()
-	t.Cleanup(func() { s.remove(clock) }) // with its customer
-	customer := s.call("POST", "/v1/customers", "test_clock="+strings.TrimPrefix(clock, "/v1/test_helpers/test_clocks/")).id()
-	good := s.call("POST", "/v1/payment_methods/pm_card_visa/attach", "customer="+customer).id()
-	s.call("POST", "/v1/subscriptions", "customer="+customer, "items[0][price]="+s.setting("PRICE"), "default_payment_method="+good)
+	id := s.call("POST", "/v1/test_helpers/test_clocks", "frozen_time="+unix(time.Now())).id()
+	c := &subscriber{sandbox: s, provider: provider, clock: "/v1/test_helpers/test_clocks/" + id}
+	s.t.Cleanup(func() { s.remove(c.clock) }) // with its customer
+	c.customer = s.call("POST", "/v1/customers", "test_clock="+id).id()
+	s.call("POST", "/v1/subscriptions", "customer="+c.customer, "items[0][price]="+s.setting("PRICE"),
+		"default_payment_method="+c.card("pm_card_visa"))
+	return c
+}
 
-	look := func(when string, status billing.SubscriptionStatus) time.Time {
+func unix(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
+
+func (c *subscriber) card(name string) string {
+	c.t.Helper()
+	return c.call("POST", "/v1/payment_methods/"+name+"/attach", "customer="+c.customer).id()
+}
+
+func (c *subscriber) advance(to time.Time) {
+	c.t.Helper()
+	c.call("POST", c.clock+"/advance", "frozen_time="+unix(to))
+	for deadline := time.Now().Add(5 * time.Minute); c.call("GET", c.clock)["status"] != "ready"; {
+		if time.Now().After(deadline) {
+			c.t.Fatal("the test clock did not get there in 5 minutes")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// raw returns the subscription as Stripe describes it.
+func (c *subscriber) raw() object {
+	c.t.Helper()
+	list, _ := c.call("GET", "/v1/subscriptions?customer="+c.customer)["data"].([]any)
+	if len(list) != 1 {
+		c.t.Fatalf("the customer has %d subscriptions, want 1", len(list))
+	}
+	return object(list[0].(map[string]any))
+}
+
+// look returns the item as the adapter sees it, and checks the rest of the subscription.
+func (c *subscriber) look(when string, status billing.SubscriptionStatus, invoice billing.InvoiceState) billing.SubscriptionItem {
+	c.t.Helper()
+	list, err := c.provider.Subscriptions(c.t.Context(), c.customer)
+	if err != nil || !list.Complete || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
+		c.t.Fatalf("%s: %+v, %v", when, list, err)
+	}
+	found, item := list.Items[0], list.Items[0].Items[0]
+	c.t.Logf("%s: %s, latest invoice %s, by %s; item %+v", when, found.Status, found.LatestInvoice, found.Payment, item)
+	if found.Status != status || found.LatestInvoice != invoice || found.Payment != billing.PaymentCard || found.Collection != billing.CollectionAutomatic {
+		c.t.Errorf("%s: %+v, want %s and the invoice %s", when, found, status, invoice)
+	}
+	return item
+}
+
+// wantPaid checks what the adapter found out about the payments.
+func (c *subscriber) wantPaid(when string, item billing.SubscriptionItem, price string, through time.Time) {
+	c.t.Helper()
+	if item.Paid.PriceID != price || !item.Paid.Through.Equal(through) {
+		c.t.Errorf("%s: %+v is paid, want %s through %s", when, item.Paid, price, through)
+	}
+}
+
+// What docs/adr/008-proof-of-payment.md relies on around renewals, with Stripe's test clock.
+func TestSandboxRenewal(t *testing.T) {
+	s := newSandbox(t)
+	c, price := s.subscribe(), s.setting("PRICE")
+
+	item := c.look("at the start", billing.StatusActive, billing.InvoicePaid)
+	first := item.PeriodEnd
+	c.wantPaid("at the start", item, price, first)
+
+	c.advance(first.Add(time.Minute))
+	item = c.look("a minute after the renewal", billing.StatusActive, billing.InvoicePending) // S26: not charged yet
+	second := item.PeriodEnd
+	if !item.PeriodStart.Equal(first) || !second.After(first) {
+		t.Errorf("the next period is %s to %s, want it to start %s", item.PeriodStart, second, first)
+	}
+	c.wantPaid("a minute after the renewal", item, price, first)
+	c.advance(first.Add(billing.RenewalGrace)) // long enough, or paying customers lose the plan
+	c.wantPaid("after the charge", c.look("after the charge", billing.StatusActive, billing.InvoicePaid), price, second)
+
+	subscription := "/v1/subscriptions/" + c.raw().id()
+	s.call("POST", subscription, "default_payment_method="+c.card("pm_card_chargeCustomerFail"))
+	c.advance(second.Add(time.Minute))
+	item = c.look("a minute after the next renewal", billing.StatusActive, billing.InvoicePending)
+	c.wantPaid("a minute after the next renewal", item, price, second)
+	c.advance(second.Add(billing.RenewalGrace))
+	c.look("after the charge failed", billing.StatusPastDue, billing.InvoiceFailed)
+
+	// S31: writing the invoice off makes the subscription active again, without a payment.
+	unpaid, _ := c.raw()["latest_invoice"].(string)
+	s.call("POST", "/v1/invoices/"+unpaid+"/mark_uncollectible")
+	item = c.look("after the invoice was written off", billing.StatusActive, billing.InvoiceFailed)
+	c.wantPaid("after the invoice was written off", item, price, second)
+}
+
+// A switch to the annual price is settled first, and grants nothing if it cannot be.
+func TestSandboxSwitch(t *testing.T) {
+	s := newSandbox(t)
+	annual := s.setting("PRICE_ANNUAL")
+	switchTo := func(c *subscriber) {
 		t.Helper()
-		list, err := provider.Subscriptions(t.Context(), customer)
-		if err != nil || !list.Complete || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
-			t.Fatalf("%s: %+v, %v", when, list, err)
-		}
-		found := list.Items[0]
-		t.Logf("%s: %s, paid by %s, until %s", when, found.Status, found.Payment, found.Items[0].PeriodEnd)
-		if found.Status != status || found.Payment != billing.PaymentCard || found.Collection != billing.CollectionAutomatic {
-			t.Errorf("%s: %+v, want %s", when, found, status)
-		}
-		return found.Items[0].PeriodEnd
-	}
-	advance := func(to time.Time) {
-		t.Helper()
-		s.call("POST", clock+"/advance", "frozen_time="+at(to))
-		for deadline := time.Now().Add(5 * time.Minute); s.call("GET", clock)["status"] != "ready"; {
-			if time.Now().After(deadline) {
-				t.Fatal("the test clock did not get there in 5 minutes")
-			}
-			time.Sleep(time.Second)
-		}
+		found := c.raw()
+		item := object(found["items"].(map[string]any)["data"].([]any)[0].(map[string]any)).id()
+		s.call("POST", "/v1/subscriptions/"+found.id(), "items[0][id]="+item, "items[0][price]="+annual, "proration_behavior=always_invoice")
 	}
 
-	first := look("at the start", billing.StatusActive)
-	advance(first.Add(time.Minute))
-	second := look("a minute after the renewal", billing.StatusActive) // S26: not charged yet
-	if !second.After(first) {
-		t.Errorf("the next period ends %s, want after %s", second, first)
-	}
-	advance(first.Add(3 * time.Hour))
-	look("after the charge", billing.StatusActive)
+	c := s.subscribe()
+	switchTo(c)
+	item := c.look("after the switch", billing.StatusActive, billing.InvoicePaid)
+	c.wantPaid("after the switch", item, annual, item.PeriodEnd)
 
-	bad := s.call("POST", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", "customer="+customer).id()
-	subscription, _ := s.call("GET", "/v1/subscriptions?customer="+customer)["data"].([]any)
-	s.call("POST", "/v1/subscriptions/"+object(subscription[0].(map[string]any)).id(), "default_payment_method="+bad)
-	advance(second.Add(time.Minute))
-	look("a minute after the next renewal", billing.StatusActive)
-	advance(second.Add(3 * time.Hour))
-	look("after the charge failed", billing.StatusPastDue)
+	c = s.subscribe()
+	s.call("POST", "/v1/subscriptions/"+c.raw().id(), "default_payment_method="+c.card("pm_card_chargeCustomerFail"))
+	switchTo(c)
+	list, err := c.provider.Subscriptions(t.Context(), c.customer)
+	if err != nil || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
+		t.Fatalf("after the failed switch: %+v, %v", list, err)
+	}
+	t.Logf("after the failed switch: %+v", list.Items[0])
+	if got := list.Items[0]; got.Items[0].Paid.PriceID == annual || got.LatestInvoice == billing.InvoicePaid {
+		t.Errorf("after the failed switch: %+v counts as paid", got)
+	}
 }
 
 // remove deletes an object after the test's context has ended.

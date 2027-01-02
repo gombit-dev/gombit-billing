@@ -280,6 +280,8 @@ type inbox struct {
 	err    error
 }
 
+func (*inbox) Namespace() billing.Namespace { return namespace }
+
 func (i *inbox) ReceiveEvent(_ context.Context, event billing.Event) (bool, error) {
 	if i.err != nil {
 		return false, i.err

@@ -375,3 +375,11 @@ func cloneSetup(setup billing.ProviderSetup) billing.ProviderSetup {
 func failure(call string, kind billing.ProviderErrorKind) error {
 	return &billing.ProviderError{Call: call, Kind: kind}
 }
+
+// PaidItem returns the item of a subscription whose current period, from start to end, is paid.
+func PaidItem(priceID string, start, end time.Time) billing.SubscriptionItem {
+	return billing.SubscriptionItem{
+		PriceID: priceID, Quantity: 1, PeriodStart: start, PeriodEnd: end,
+		Paid: billing.PaidPeriod{PriceID: priceID, Through: end},
+	}
+}

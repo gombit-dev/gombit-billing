@@ -53,6 +53,22 @@ which makes room for the next request.
 A rate limit ends the round. A checkout that never reached Stripe is given up after 24
 hours.
 
+**While sales are stopped, recovery looks and does not create.** Without an activated
+configuration, or while sales are suspended, `Checkout` is refused. `RecoverOperations` goes on,
+because a customer can have paid on a page that was opened before, and the webhook can get lost.
+Only the two calls that create something check first, right before they are made:
+
+| | Not activated | Suspended |
+| --- | --- | --- |
+| Create a customer or a checkout | no | no |
+| Create a Portal session | no | yes, so that customers can cancel |
+| Look at an existing checkout or customer | yes | yes |
+| Reconcile a subscription | yes | yes |
+| Receive and process events | yes | yes |
+
+An operation that would have to create something waits with the code `not_activated` or
+`sales_suspended`. That is not a failure, and is not reported as one.
+
 **An operation is leased for two minutes, and its calls end after 100 seconds.** The
 result is stored even if the user has closed the page in the meantime.
 
@@ -66,6 +82,7 @@ result is stored even if the user has closed the page in the meantime.
 | Outage, lost answer, or another request is working on it | `ErrUnavailable`; repeat with the same key |
 | The checkout of this key was paid, expired or failed | `ErrCheckoutClosed`; use a new key |
 | A subscription exists | `ErrAlreadySubscribed`; open the Portal |
+| Sales are suspended, or the configuration is not activated | `ErrSalesSuspended`, `ErrNotActivated` |
 | Quarantined | `ErrQuarantined` |
 
 A rejection or a wrong configuration comes back as the `ProviderError` itself.
@@ -82,8 +99,10 @@ A rejection or a wrong configuration comes back as the `ProviderError` itself.
   continues with the subject's next request.
 - A paid checkout does not change access. It asks for a reconciliation, which reads the
   subscription ([ADR-005](005-webhooks-and-reconciliation.md)).
-- Recovery does nothing while the configuration is not activated. An unknown outcome
-  from before can pass its 23 hours meanwhile, and is quarantined if nothing is found.
+- An unknown outcome can pass its 23 hours while sales are stopped. It is quarantined then if
+  nothing is found.
+- A call that was on its way when sales were stopped can still succeed. The checkout is found,
+  and can be paid.
 - If the configured URLs change, Stripe refuses a key it has already seen with the old
   ones. The checkout is found by its operation then. If it does not exist, the operation
   ends in quarantine.

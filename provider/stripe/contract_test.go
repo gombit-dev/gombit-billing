@@ -42,21 +42,41 @@ func (m *mock) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	route := r.Method + " " + r.URL.Path
-	m.statuses[route], m.bodies[route] = res.StatusCode, string(body)
-	// Some examples are live objects, which the adapter rightly refuses. The example
-	// Portal has to let customers change their card for its last request to happen.
+	if m.statuses[route] == 0 || m.statuses[route] == http.StatusOK { // a route can be called with several parameters
+		m.statuses[route], m.bodies[route] = res.StatusCode, string(body)
+	}
+	if r.URL.Query().Get("status") == "paid" {
+		m.statuses["paid invoices"] = res.StatusCode
+	}
 	var example map[string]any
-	if json.Unmarshal(body, &example) == nil && example["livemode"] == true {
-		example["livemode"] = false
-		if features, ok := example["features"].(map[string]any); ok {
-			features["payment_method_update"] = object{"enabled": true, "payment_method_configuration": "pmc_1"}
-		}
+	if json.Unmarshal(body, &example) == nil {
+		adapt(example)
 		if body, err = json.Marshal(example); err != nil {
 			return nil, err
 		}
 	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil
+}
+
+// adapt changes the examples where the adapter would rightly stop before its last request.
+func adapt(example map[string]any) {
+	if example["livemode"] == true {
+		example["livemode"] = false
+	}
+	if features, ok := example["features"].(map[string]any); ok { // customers can change their card
+		features["payment_method_update"] = object{"enabled": true, "payment_method_configuration": "pmc_1"}
+	}
+	list, _ := example["data"].([]any)
+	for _, entry := range list {
+		switch o, _ := entry.(map[string]any); o["object"] {
+		case "subscription":
+			o["status"] = "active"
+		case "invoice": // with more lines than it contains
+			o["id"], o["status"] = "in_1", "paid"
+			o["lines"] = object{"object": "list", "data": []any{}, "has_more": true, "url": "/v1/invoices/in_1/lines"}
+		}
+	}
 }
 
 // Shows that Stripe's API description accepts every request the adapter makes. It
@@ -93,6 +113,7 @@ func TestContract_RequestsMatchTheAPIDescription(t *testing.T) {
 	for _, route := range []string{
 		"POST /v1/customers", "GET /v1/customers/search", "POST /v1/checkout/sessions", "GET /v1/checkout/sessions/cs_1",
 		"GET /v1/checkout/sessions", "POST /v1/billing_portal/sessions", "GET /v1/subscriptions", "GET /v1/account",
+		"GET /v1/invoices", "paid invoices", "GET /v1/invoices/in_1/lines",
 		"GET /v1/prices/price_1", "GET /v1/billing_portal/configurations/bpc_1", "GET /v1/payment_method_configurations/pmc_1",
 	} {
 		if m.statuses[route] != http.StatusOK {

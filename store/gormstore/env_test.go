@@ -298,11 +298,12 @@ func rows[T any](t testing.TB, e env, order string) []T {
 // snapshot is everything stored in the test's namespace.
 func snapshot(t testing.TB, e env) string {
 	t.Helper()
-	return fmt.Sprintf("%+v\n%+v\n%+v\n%+v\n%+v\n%+v\n%+v\n%+v",
+	return fmt.Sprintf("%+v\n%+v\n%+v\n%+v\n%+v\n%+v\n%+v\n%+v\n%+v",
 		rows[gormstore.Subject](t, e, "id"), rows[gormstore.Customer](t, e, "subject_id"),
 		rows[gormstore.Subscription](t, e, "id"), rows[gormstore.Access](t, e, "subject_id"),
 		rows[gormstore.Operation](t, e, "id"), rows[gormstore.InboxEvent](t, e, "id"),
-		rows[gormstore.AuditEntry](t, e, "id"), rows[gormstore.Activation](t, e, "id"))
+		rows[gormstore.AuditEntry](t, e, "id"), rows[gormstore.Activation](t, e, "id"),
+		rows[gormstore.SalesChange](t, e, "id"))
 }
 
 func wantErr(t testing.TB, err, want error) {

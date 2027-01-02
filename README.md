@@ -46,7 +46,7 @@ It adds these routes under the API prefix, in Gombit's format and OpenAPI docume
 | Route | For | |
 | --- | --- | --- |
 | `GET /billing/plans` | everyone | plans and prices |
-| `GET /billing/status` | signed-in users | the current plan, features and limits |
+| `GET /billing/status` | signed-in users | the current plan, what it allows, and how long it is paid |
 | `POST /billing/checkout` | signed-in users | `{"offer", "request_key"}` → the payment page |
 | `POST /billing/portal` | signed-in users | → the page to change or cancel |
 | `POST /billing/webhook/stripe` | Stripe | signed events |
@@ -73,6 +73,7 @@ that calls `gombit.Open`. Then:
 ```sh
 gombit billing activate          # after the first deployment, and after changing offers or keys
 gombit billing doctor --online   # fails if something needs a look: run it regularly
+gombit billing suspend-sales     # in an emergency: no new sales, in any version, until resume-sales
 gombit billing --help
 ```
 
@@ -134,7 +135,7 @@ own transaction, not a counter that Billing keeps.
 ## Storage
 
 `store/gormstore` keeps billing state in your application's own database through
-GORM. It adds nine tables, all named `billing_…`, and never creates or changes them
+GORM. It adds ten tables, all named `billing_…`, and never creates or changes them
 itself: give `gormstore.Models()` to your Atlas setup, or name them to Gombit:
 
 ```sh
@@ -147,7 +148,8 @@ gombit db makemigrations billing \
   --model github.com/gombit-dev/gombit-billing/store/gormstore.Operation \
   --model github.com/gombit-dev/gombit-billing/store/gormstore.InboxEvent \
   --model github.com/gombit-dev/gombit-billing/store/gormstore.AuditEntry \
-  --model github.com/gombit-dev/gombit-billing/store/gormstore.Activation
+  --model github.com/gombit-dev/gombit-billing/store/gormstore.Activation \
+  --model github.com/gombit-dev/gombit-billing/store/gormstore.SalesChange
 ```
 
 On SQLite, turn foreign keys on (`_foreign_keys=on`) and set a busy timeout. Times
@@ -186,7 +188,8 @@ err := service.Activate(ctx, "operator:42")
 
 It compares the account, every price and the Portal settings with your catalog and
 reports every difference. Until it succeeds, `service.Checkout` and
-`service.Portal` return `billing.ErrNotActivated`. **Activate again after adding or archiving an
+`service.Portal` return `billing.ErrNotActivated`. `service.SuspendSales` stops new sales for
+every configuration at once. **Activate again after adding or archiving an
 offer, or changing the Stripe key or the Portal configuration**; customers cannot subscribe or
 open the Portal before that. Labels, features and limits can change freely. **The terms and the
 price ID of an offer that was sold can never change**: add an offer with a new key
@@ -197,7 +200,7 @@ if it is on, must be limited to prices in your catalog and invoice the differenc
 once. [ADR-003](docs/adr/003-stripe-adapter-and-activation.md) has the full list.
 
 With a restricted key, allow writing customers, Checkout sessions and Portal
-sessions, and reading the account, prices, products, subscriptions, payment methods,
+sessions, and reading the account, prices, products, subscriptions, invoices, payment methods,
 payment method configurations and Portal configurations.
 
 ### Checkout
@@ -273,9 +276,10 @@ interrupted checkouts. Look at what it reports:
 - While Stripe cannot be reached, subscribers keep their access for up to 24 hours after
   the last answer.
 
-When a subscription renews, the subject can have the default plan for a few seconds, until
-Billing has seen the new period. Do not delete data when a plan ends.
-[ADR-005](docs/adr/005-webhooks-and-reconciliation.md) explains the details.
+A paid plan lasts for the period that a paid invoice covers. Stripe charges a renewal about an
+hour after the period has ended, so a subscriber whose last period is paid keeps the plan for up
+to three hours meanwhile (`renewal_pending`). Do not delete data when a plan ends.
+[ADR-008](docs/adr/008-proof-of-payment.md) has the conditions, and [ADR-005](docs/adr/005-webhooks-and-reconciliation.md) explains the details.
 
 ## Documents
 
@@ -287,7 +291,8 @@ Billing has seen the new period. Do not delete data when a plan ends.
   [ADR-003](docs/adr/003-stripe-adapter-and-activation.md),
   [ADR-004](docs/adr/004-durable-checkout.md),
   [ADR-005](docs/adr/005-webhooks-and-reconciliation.md),
-  [ADR-006](docs/adr/006-gombit-integration.md), [ADR-007](docs/adr/007-operations.md)
+  [ADR-006](docs/adr/006-gombit-integration.md), [ADR-007](docs/adr/007-operations.md),
+  [ADR-008](docs/adr/008-proof-of-payment.md)
 - [Compatibility and pinned versions](docs/compatibility.md)
 - [Stripe facts and sources](docs/references/stripe.md)
 

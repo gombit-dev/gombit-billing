@@ -11,6 +11,10 @@ import (
 // An error that matches ErrUnavailable means the store could not answer. It is
 // never a reason to grant access, and never the same as having no subscription.
 type Store interface {
+	// Namespace returns the namespace whose state this is. New refuses a store of
+	// another one.
+	Namespace() Namespace
+
 	// Access returns the stored decision, or a zero Access if there is none.
 	Access(context.Context, SubjectRef) (Access, error)
 
@@ -94,6 +98,20 @@ type Store interface {
 	Deactivate(ctx context.Context, fingerprint, actor string) error
 	// Activated reports whether the latest check of a fingerprint verified it.
 	Activated(ctx context.Context, fingerprint string) (bool, error)
+
+	// SetSales suspends or resumes all new sales of the namespace. The change counts for
+	// every process once SetSales returns, whatever their clocks and configurations are.
+	// Earlier changes are kept.
+	SetSales(ctx context.Context, suspended bool, actor string) error
+	// Sales returns the latest change, or a zero SalesState if there is none.
+	Sales(context.Context) (SalesState, error)
+}
+
+// SalesState says whether an operator has suspended new sales.
+type SalesState struct {
+	Suspended bool
+	Actor     string
+	ChangedAt time.Time // by the clock of the process that changed it
 }
 
 const (

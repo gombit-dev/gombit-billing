@@ -53,6 +53,7 @@ func newAPI(t testing.TB) (*api, *stripe.Provider) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	a.on("GET /v1/invoices", 200, list(false, settled(t, charge(t, "price_1", periodStart, periodEnd))))
 	return a, provider
 }
 
@@ -139,6 +140,10 @@ func (o object) with(fields object) object {
 		parts := strings.Split(path, ".")
 		target := map[string]any(o)
 		for _, part := range parts[:len(parts)-1] {
+			if nested, ok := target[part].(object); ok {
+				target = nested
+				continue
+			}
 			target = target[part].(map[string]any)
 		}
 		target[parts[len(parts)-1]] = value

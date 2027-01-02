@@ -50,16 +50,43 @@ func Command(open func(*gorm.DB) (*Billing, error)) *cobra.Command {
 			if err := b.service.Activate(ctx, c.actor); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(out, "Active in %s mode. Activate again after a change of offers, keys or the Portal.\n", b.service.Namespace().Mode)
+			if _, err := fmt.Fprintf(out, "Active in %s mode. Activate again after a change of offers, keys or the Portal.\n", b.service.Namespace().Mode); err != nil {
+				return err
+			}
+			sales, err := b.service.Sales(ctx)
+			if err == nil && sales.Suspended {
+				_, err = fmt.Fprintf(out, "Nothing can be sold yet: %s. `gombit billing resume-sales` ends that.\n", suspension(sales))
+			}
 			return err
 		})
 
-	deactivate := c.command("deactivate", "Stop sales and the Portal until the next activate; subscribers keep their plan", 0,
+	deactivate := c.command("deactivate", "Stop sales and the Portal with these settings until the next activate; subscribers keep their plan", 0,
 		func(ctx context.Context, out io.Writer, b *Billing, _ []string) error {
 			if err := b.service.Deactivate(ctx, c.actor); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintln(out, "Nothing can be sold until `gombit billing activate`.")
+			_, err := fmt.Fprintln(out, "Nothing can be sold with these settings until `gombit billing activate`. To stop every version of the application, use `gombit billing suspend-sales`.")
+			return err
+		})
+
+	suspend := c.command("suspend-sales", "Stop all new sales, for every version and configuration of the application", 0,
+		func(ctx context.Context, out io.Writer, b *Billing, _ []string) error {
+			if err := b.service.SuspendSales(ctx, c.actor); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintln(out, "Nothing new can be sold until `gombit billing resume-sales`. Subscribers keep their plans and the Portal.\n"+
+				"Payment pages that are open already can still be paid for up to a day; see `gombit billing operations list --state open`.")
+			return err
+		})
+	resume := c.command("resume-sales", "End suspend-sales", 0,
+		func(ctx context.Context, out io.Writer, b *Billing, _ []string) error {
+			if err := b.service.ResumeSales(ctx, c.actor); err != nil {
+				return err
+			}
+			if err := b.service.CheckActivation(ctx); err != nil {
+				return fmt.Errorf("sales are no longer suspended, but these settings cannot sell: %w", err)
+			}
+			_, err := fmt.Fprintln(out, "Sales are possible again.")
 			return err
 		})
 
@@ -99,7 +126,7 @@ func Command(open func(*gorm.DB) (*Billing, error)) *cobra.Command {
 	reconcile.MarkFlagsOneRequired("subject", "all")
 	reconcile.MarkFlagsMutuallyExclusive("subject", "all")
 
-	root.AddCommand(doctor, activate, deactivate, reconcile, c.subjects(), c.events(), c.operations())
+	root.AddCommand(doctor, activate, deactivate, suspend, resume, reconcile, c.subjects(), c.events(), c.operations())
 	return root
 }
 
@@ -150,6 +177,11 @@ func defaultActor() string {
 	return "cli"
 }
 
+// suspension says who has suspended sales, and since when.
+func suspension(sales billing.SalesState) string {
+	return fmt.Sprintf("suspended by %s since %s", sales.Actor, sales.ChangedAt.UTC().Format(time.RFC3339))
+}
+
 func doctor(ctx context.Context, out io.Writer, b *Billing, online bool) error {
 	failed := false
 	say := func(ok bool, what string) {
@@ -168,13 +200,19 @@ func doctor(ctx context.Context, out io.Writer, b *Billing, online bool) error {
 		return errors.New("billing: doctor found problems")
 	}
 	say(true, "database")
-	inactive := false
+	switch sales, err := b.service.Sales(ctx); {
+	case err != nil:
+		say(false, "sales: "+err.Error())
+	case sales.Suspended:
+		say(false, "sales: "+suspension(sales)+"; `gombit billing resume-sales` ends that")
+	default:
+		say(true, "sales: not suspended")
+	}
 	switch err := b.service.CheckActivation(ctx); {
 	case err == nil:
 		say(true, "activation")
 	case errors.Is(err, billing.ErrNotActivated):
-		inactive = true
-		say(false, "activation: nothing can be sold; run `gombit billing activate`")
+		say(false, "activation: nothing can be sold with these settings; run `gombit billing activate`")
 	default:
 		say(false, "activation: "+err.Error())
 	}
@@ -186,16 +224,9 @@ func doctor(ctx context.Context, out io.Writer, b *Billing, online bool) error {
 		}
 	}
 
-	due, since := health.Due, health.DueSince
-	if !inactive && health.DueOperations > 0 {
-		due += health.DueOperations
-		if since.IsZero() || health.DueOperationsSince.Before(since) {
-			since = health.DueOperationsSince
-		}
-	}
-	work := fmt.Sprintf("background work: %d due", due)
-	late := b.clock.Now().Sub(since)
-	if waits := due > 0 && late > maxWait; waits {
+	work := fmt.Sprintf("background work: %d due", health.Due)
+	late := b.clock.Now().Sub(health.DueSince)
+	if health.Due > 0 && late > maxWait {
 		say(false, fmt.Sprintf("%s, the oldest for %s; is the application running?", work, late.Round(time.Minute)))
 	} else {
 		say(true, work)
@@ -209,15 +240,13 @@ func doctor(ctx context.Context, out io.Writer, b *Billing, online bool) error {
 		{health.QuarantinedSubjects, "subjects with subscriptions that Billing does not understand", "subjects"},
 		{health.FailingSubjects, "subjects that could not be reconciled the last time", "subjects"},
 		{health.LapsedSubjects, "subjects that lost a paid plan because Stripe did not confirm it in time", "subjects"},
+		{health.UnconfirmedSubjects, "subjects with an active subscription that Stripe shows no payment for", "subjects"},
 	} {
 		text := fmt.Sprintf("%d %s", check.count, check.what)
 		if check.count > 0 {
 			text += "; see `gombit billing " + check.look + "`"
 		}
 		say(check.count == 0, text)
-	}
-	if inactive && health.DueOperations > 0 {
-		_, _ = fmt.Fprintf(out, "note    %d checkouts or customers wait for the activation\n", health.DueOperations)
 	}
 	if health.UnlinkedEvents > 0 {
 		_, _ = fmt.Fprintf(out, "note    %d events belong to customers that this application did not create\n", health.UnlinkedEvents)
@@ -244,6 +273,9 @@ func (c *commands) subjects() *cobra.Command {
 				}
 				if s.Lapsed {
 					what = append(what, "lapsed")
+				}
+				if s.Unconfirmed {
+					what = append(what, "unconfirmed")
 				}
 				if s.Failures > 0 {
 					what = append(what, "failing")

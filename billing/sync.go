@@ -19,6 +19,9 @@ const (
 	syncEvery = 6 * time.Hour
 	// renewalDelay is how long after the end of a period to look for the next one.
 	renewalDelay = 10 * time.Second
+	// renewalCheck is the longest time between two looks at a renewal that is being
+	// charged, in case the webhook gets lost.
+	renewalCheck = 15 * time.Minute
 
 	// maxAttempts gives up an event after about a day of failures.
 	maxAttempts = 30
@@ -301,11 +304,19 @@ func (s *Service) checkUnknownPrice(ctx context.Context, subscription Subscripti
 		return err
 	}
 	for _, item := range subscription.Items {
-		if slices.ContainsFunc(sold, func(b OfferBinding) bool { return b.PriceID == item.PriceID }) {
+		if slices.ContainsFunc(sold, func(b OfferBinding) bool { return b.PriceID == s.unbound(item) }) {
 			return fmt.Errorf("%w: a price that was sold before is not bound", ErrSetupMismatch)
 		}
 	}
 	return nil
+}
+
+// unbound returns the item's price that the configuration does not know.
+func (s *Service) unbound(item SubscriptionItem) string {
+	if _, ok := s.bindings.OfferForPrice(item.PriceID); ok {
+		return item.Paid.PriceID
+	}
+	return item.PriceID
 }
 
 // nextSync returns when to look at the subject again. A subject without a current
@@ -317,15 +328,20 @@ func nextSync(subject SubjectRef, access Access, subscription Subscription) time
 	case ReasonNoSubscription, ReasonEnded:
 		return time.Time{}
 	case ReasonActive:
-		// Access lapses until the renewal is seen, so look as soon as it can be there.
+		// The grace is for the time of the charge, so look as soon as the renewal can be there.
 		return earliest(next, access.PaidThrough.Add(renewalDelay))
-	case ReasonPeriodElapsed:
+	case ReasonRenewalPending:
+		return now.Add(min(max(now.Sub(access.PaidThrough), renewalDelay), renewalCheck))
+	case ReasonPeriodElapsed, ReasonPaymentUnconfirmed:
 		// The provider is late. Wait for as long as it has been late already.
-		end := subscription.Items[0].PeriodEnd
-		if !subscription.CancelAt.IsZero() {
-			end = earliest(end, subscription.CancelAt)
+		item := subscription.Items[0]
+		since := item.PeriodStart
+		for _, end := range []time.Time{item.PeriodEnd, subscription.CancelAt} {
+			if !end.After(now) {
+				since = latest(since, end)
+			}
 		}
-		return earliest(next, now.Add(max(now.Sub(end), renewalDelay)))
+		return earliest(next, now.Add(max(now.Sub(since), renewalDelay)))
 	}
 	return next
 }

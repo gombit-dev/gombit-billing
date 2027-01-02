@@ -13,7 +13,7 @@ import (
 func Models() []any {
 	return []any{
 		&Subject{}, &Customer{}, &Offer{}, &Subscription{}, &Access{}, &Operation{}, &InboxEvent{}, &AuditEntry{},
-		&Activation{},
+		&Activation{}, &SalesChange{},
 	}
 }
 
@@ -126,6 +126,7 @@ type Access struct {
 	Quarantined    bool     `gorm:"column:quarantined;not null"`
 	Canceling      bool     `gorm:"column:canceling;not null"`
 	PaidThrough    Micros   `gorm:"column:paid_through;not null"`
+	GraceUntil     Micros   `gorm:"column:grace_until;not null;default:0"`
 	ValidUntil     Micros   `gorm:"column:valid_until;not null"`
 	ObservedAt     Micros   `gorm:"column:observed_at;not null"`
 	Generation     int64    `gorm:"column:generation;not null"` // how often it was written
@@ -196,6 +197,20 @@ type Activation struct {
 	Actor       ASCII  `gorm:"column:actor;size:128;not null"`
 	CheckedAt   Micros `gorm:"column:checked_at;not null;index:idx_billing_activations_latest,priority:3"`
 }
+
+// SalesChange is an operator's decision to suspend or resume all new sales. The one with the
+// highest revision counts, so no clock has a say. Entries are only ever added.
+type SalesChange struct {
+	ID        ASCII  `gorm:"column:id;primaryKey;size:32;not null"`
+	Namespace ASCII  `gorm:"column:namespace;size:200;not null;uniqueIndex:idx_billing_sales_changes_revision,priority:1"`
+	Revision  int64  `gorm:"column:revision;not null;uniqueIndex:idx_billing_sales_changes_revision,priority:2"`
+	Suspended bool   `gorm:"column:suspended;not null"`
+	Actor     ASCII  `gorm:"column:actor;size:128;not null"`
+	ChangedAt Micros `gorm:"column:changed_at;not null"`
+}
+
+// TableName returns the table's fixed name.
+func (SalesChange) TableName() string { return "billing_sales_changes" }
 
 // TableName returns the table's fixed name.
 func (Subject) TableName() string { return "billing_subjects" }

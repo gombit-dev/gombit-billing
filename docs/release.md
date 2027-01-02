@@ -31,10 +31,15 @@ These are assumptions about Stripe that stripe-mock cannot confirm:
 - after a payment, the subscription has the card as its payment method;
 - whether customers can remove their last card in the Portal, and what the subscription looks
   like then;
-- that a renewal without any card makes the subscription `past_due`. Billing relies on it: if
-  the subscription stayed `active`, the customer would get a period for free;
+- what the lines of a paid invoice look like for a first payment, a renewal and a switch: the
+  price, the period, and a parent that names the subscription (S32). Billing grants nothing if it
+  does not recognize them, so a mistake here would take the plan from paying customers.
+  `TestSandboxRenewal` and `TestSandboxSwitch` check it;
+- that Stripe charges a renewal within the three hours of the [grace](adr/008-proof-of-payment.md),
+  and that the invoice is not `attempted` before;
+- that writing an invoice off makes the subscription `active` again (S31);
 - whether canceling in the Portal sets `cancel_at` or `cancel_at_period_end`;
-- the state after a switch whose payment fails, and around a renewal;
+- the state after a switch whose payment fails;
 - what Stripe lists for a deleted customer;
 - whether an account with [Managed Payments](https://docs.stripe.com/payments/managed-payments/set-up)
   uses them for a Checkout session that does not mention them. Then Billing has to turn them off.

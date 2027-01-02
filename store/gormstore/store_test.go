@@ -54,6 +54,8 @@ func TestStore_DatabaseErrorsAreUnavailable(t *testing.T) {
 			"ClaimEvent":      func() error { return second(store.ClaimEvent(ctx, worker, ttl)) },
 			"OfferBindings":   func() error { return second(store.OfferBindings(ctx)) },
 			"Activated":       func() error { return second(store.Activated(ctx, strings.Repeat("a", 64))) },
+			"Sales":           func() error { return second(store.Sales(ctx)) },
+			"SetSales":        func() error { return store.SetSales(ctx, true, "") },
 			"RecordActivation": func() error {
 				return store.RecordActivation(ctx, billing.ActivationCheck{Fingerprint: strings.Repeat("a", 64), CheckedAt: start})
 			},

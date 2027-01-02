@@ -42,12 +42,12 @@ transaction that stores this, so a crash in between loses nothing. Open checkout
 looked at after a minute, then less and less often up to once an hour. A payment is found
 this way even if no webhook ever arrives.
 
-**There is no grace period at a renewal.** Access ends with the paid period, and the new
-one has to be seen first. Billing looks 10 seconds after the end. If Stripe has not
-renewed by then, it waits 10 seconds and then doubles the wait each time, up to the normal
-interval. A webhook closes the gap earlier. In between the subject has the default plan
-with the reason `period_elapsed`. Applications should not delete anything when a plan
-ends.
+**A renewal is followed closely.** Billing looks 10 seconds after the end of the paid period. It
+waits another 10 seconds and then doubles the wait each time, up to 15 minutes, until it sees
+the payment or its failure. A webhook is usually earlier. The plan stays for up to three hours
+meanwhile, under the conditions of [ADR-008](008-proof-of-payment.md). After that, or if they do
+not hold, the subject has the default plan with the reason `period_elapsed`. Applications should
+not delete anything when a plan ends.
 
 **Failures are tried again, and access stays as it was.** It ends by itself at most 24
 hours after the last answer. A subject is retried after one minute, doubling to one hour,
@@ -67,8 +67,8 @@ was never sold is quarantined as before.
 
 **Reconciliation does not need an activated configuration.** Changing a key must not end
 everyone's access a day later. A key of another account finds no customer, which is an
-error and not "no subscription". `RecoverOperations` still needs activation, since it can
-create things.
+error and not "no subscription". `RecoverOperations` does not need it either: it looks at
+what exists, and creates nothing ([ADR-004](004-durable-checkout.md)).
 
 **`Service.Run` does all of it in the application's process**, in any number of them. It
 looks for work every 5 seconds, or at once while it finds full batches without failures.
@@ -89,8 +89,7 @@ checkout has changed it since the claim.
 - If webhooks stop arriving, a cancellation or a failed payment is noticed within 6 hours.
   If Stripe cannot be reached either, within 24.
 - Stripe moves a subscription to its next period first and charges about an hour later
-  (S26). During that hour the subscription is `active`, and Billing grants access for it.
-  If the payment fails, access ends with the next webhook or reconciliation.
+  (S26). `active` is therefore no evidence of a payment ([ADR-008](008-proof-of-payment.md)).
 - One process works on one item at a time. That limits how hard it can press Stripe, and
   means that thousands of renewals in one hour need several processes or some patience.
 - If two applications share a Stripe account, each one receives the other's events and

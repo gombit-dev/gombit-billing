@@ -142,7 +142,7 @@ func TestCommand_ActivateAndDoctor(t *testing.T) {
 	if out := o.want("doctor --online", "ok      activation", "ok      Stripe"); strings.Contains(out, "PROBLEM") {
 		t.Errorf("doctor printed:\n%s", out)
 	}
-	o.want("deactivate --actor support:bob", "Nothing can be sold")
+	o.want("deactivate --actor support:bob", "Nothing can be sold", "suspend-sales")
 	o.fails("doctor", "PROBLEM activation")
 	o.clock.Advance(time.Minute)
 	o.want("activate")
@@ -170,8 +170,8 @@ func TestCommand_Repairs(t *testing.T) {
 	checkout := o.provider.Checkouts()[0]
 	paid := billing.Subscription{
 		ID: "sub_1", CustomerID: checkout.CustomerID, Mode: billing.ModeTest, Status: billing.StatusActive,
-		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard,
-		Items: []billing.SubscriptionItem{{PriceID: "price_foreign", Quantity: 1, PeriodEnd: o.clock.Now().AddDate(0, 1, 0)}},
+		Collection: billing.CollectionAutomatic, Payment: billing.PaymentCard, LatestInvoice: billing.InvoicePaid,
+		Items: []billing.SubscriptionItem{billingtest.PaidItem("price_foreign", o.clock.Now(), o.clock.Now().AddDate(0, 1, 0))},
 	}
 	o.provider.SetSubscriptions(checkout.CustomerID, paid)
 	o.want("reconcile --subject user:1", "user:1: plan free")
@@ -179,7 +179,7 @@ func TestCommand_Repairs(t *testing.T) {
 	o.fails("doctor", "namespace stripe/acct_1/test/shop", "PROBLEM 1 subjects with subscriptions that Billing does not understand; see `gombit billing subjects`")
 
 	o.clock.Advance(time.Minute)
-	paid.Items[0].PriceID = "price_month"
+	paid.Items[0].PriceID, paid.Items[0].Paid.PriceID = "price_month", "price_month"
 	o.provider.SetSubscriptions(checkout.CustomerID, paid)
 	o.want("reconcile --subject user:1 --actor support:bob", "user:1: plan pro, status active (active)")
 	if actors := o.actors(); !strings.HasSuffix(actors, "support:bob") {
@@ -229,8 +229,8 @@ func TestCommand_Repairs(t *testing.T) {
 	o.want("subjects", "lapsed,failing")
 }
 
-// Nothing works on checkouts while sales are closed, and nobody is to blame for that.
-func TestCommand_DoctorWhileDeactivated(t *testing.T) {
+// Open checkouts are looked at while sales are stopped too, since they can have been paid.
+func TestCommand_DoctorWhileStopped(t *testing.T) {
 	o := newOperator(t)
 	o.want("activate")
 	subject := billing.SubjectRef{Kind: "user", ID: "1"}
@@ -240,10 +240,38 @@ func TestCommand_DoctorWhileDeactivated(t *testing.T) {
 	o.clock.Advance(time.Hour)
 	o.fails("doctor", "PROBLEM background work: 1 due", "is the application running?")
 	o.want("deactivate")
-	o.fails("doctor", "ok      background work: 0 due", "note    1 checkouts or customers wait for the activation")
+	o.fails("doctor", "PROBLEM activation", "PROBLEM background work: 1 due", "is the application running?")
+	if n, err := o.service().RecoverOperations(context.Background(), 10); n != 1 || err != nil {
+		t.Errorf("RecoverOperations = %d, %v", n, err)
+	}
+	o.fails("doctor", "PROBLEM activation", "ok      background work: 0 due")
+}
+
+func TestCommand_SuspendSales(t *testing.T) {
+	o := newOperator(t)
+	o.fails("suspend-sales --actor no/slashes", "actor")
+	o.want("suspend-sales --actor support:bob", "Nothing new can be sold", "operations list --state open")
+	o.fails("doctor", "PROBLEM sales: suspended by support:bob since 2027-01-01T", "gombit billing resume-sales")
+	o.want("activate", "Active in test mode", "Nothing can be sold yet: suspended by support:bob")
+	checkout := func() error {
+		_, err := o.service().Checkout(context.Background(), billing.Purchase{
+			Subject: billing.SubjectRef{Kind: "user", ID: "1"}, Offer: "pro-monthly-usd-v1", RequestKey: "a",
+		})
+		return err
+	}
+	if err := checkout(); !errors.Is(err, billing.ErrSalesSuspended) {
+		t.Errorf("Checkout = %v, want ErrSalesSuspended", err)
+	}
+	o.want("resume-sales", "Sales are possible again")
+	o.want("doctor", "ok      sales: not suspended", "ok      activation")
+	if err := checkout(); err != nil {
+		t.Error(err)
+	}
 	o.clock.Advance(time.Second)
-	o.want("activate")
-	o.fails("doctor", "PROBLEM background work: 1 due")
+	o.want("deactivate")
+	o.want("suspend-sales")
+	o.fails("resume-sales", "no longer suspended", "not activated")
+	o.fails("doctor", "ok      sales: not suspended", "PROBLEM activation")
 }
 
 func TestCommand_Operations(t *testing.T) {

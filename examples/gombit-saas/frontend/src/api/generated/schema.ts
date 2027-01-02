@@ -928,6 +928,11 @@ export interface components {
             features: string[];
             /**
              * Format: date-time
+             * @description How long the plan stays after paid_through while the renewal is being charged
+             */
+            grace_until?: string;
+            /**
+             * Format: date-time
              * @description When the provider last confirmed this
              */
             last_confirmed?: string;
@@ -935,6 +940,11 @@ export interface components {
             limits: {
                 [key: string]: number;
             };
+            /**
+             * Format: date-time
+             * @description The end of the period that is paid for
+             */
+            paid_through?: string;
             /** @example pro */
             plan: string;
             /**

@@ -47,6 +47,8 @@ const (
 	codeUnboundPrice      = "price_not_bound"
 	codeBusy              = "subject_busy"
 	codeInvalid           = "invalid_result"
+	codeNotActivated      = "not_activated"
+	codeSalesSuspended    = "sales_suspended"
 	codeStore             = "store_unavailable"
 )
 
@@ -86,6 +88,7 @@ type CheckoutSession struct {
 //   - ErrCheckoutClosed: this request's checkout is over. Use a new request key.
 //   - ErrAlreadySubscribed: send the customer to the Portal.
 //   - ErrQuarantined: an operator has to look at the subject first.
+//   - ErrSalesSuspended, ErrNotActivated: nothing is sold at the moment.
 func (s *Service) Checkout(ctx context.Context, purchase Purchase) (CheckoutSession, error) {
 	if err := purchase.Subject.Validate(); err != nil {
 		return CheckoutSession{}, err
@@ -93,7 +96,7 @@ func (s *Service) Checkout(ctx context.Context, purchase Purchase) (CheckoutSess
 	if _, err := s.bindings.catalog.PurchasableOffer(purchase.Offer); err != nil {
 		return CheckoutSession{}, err
 	}
-	if err := s.CheckActivation(ctx); err != nil {
+	if err := s.maySell(ctx); err != nil {
 		return CheckoutSession{}, err
 	}
 	access, err := s.store.Access(ctx, purchase.Subject)
@@ -132,9 +135,31 @@ func (s *Service) Checkout(ctx context.Context, purchase Purchase) (CheckoutSess
 	return CheckoutSession{}, ErrUnavailable
 }
 
+// maySell returns an error while nothing may be sold. It comes right before every call that
+// creates something at the provider. Looking at what was created earlier never needs it: a
+// customer who has paid gets the plan, whatever was stopped since.
+func (s *Service) maySell(ctx context.Context) error {
+	sales, err := s.store.Sales(ctx)
+	if err != nil {
+		return err
+	}
+	if sales.Suspended {
+		return ErrSalesSuspended
+	}
+	return s.CheckActivation(ctx)
+}
+
+// isStopped reports whether maySell refused, which is a decision and not a failure.
+func isStopped(err error) bool {
+	return errors.Is(err, ErrSalesSuspended) || errors.Is(err, ErrNotActivated)
+}
+
 // RecoverOperations continues up to limit operations that a crash, an outage or a
 // customer who left has interrupted, and looks at open checkouts, which can have been
 // paid or have expired. Run calls it. It returns how many it worked on.
+//
+// While nothing may be sold, it still finds what exists at the provider. An operation
+// that would have to create something waits, which is not an error.
 //
 // The error joins the failures, each with its operation. They are tried again later,
 // except for a checkout that the provider rejected, and for ErrQuarantined, which
@@ -148,9 +173,6 @@ func (s *Service) RecoverOperations(ctx context.Context, limit int) (int, error)
 
 // recoverOperations also reports whether there may be more than limit.
 func (s *Service) recoverOperations(ctx context.Context, limit int) (worked int, more bool, err error) {
-	if err := s.CheckActivation(ctx); err != nil {
-		return 0, false, err
-	}
 	due, err := s.store.DueOperations(ctx, limit)
 	if err != nil {
 		return 0, false, err
@@ -174,7 +196,7 @@ func (s *Service) recoverOperations(ctx context.Context, limit int) (worked int,
 		}
 		worked++
 		// A checkout that is over is a result, unless the provider refused it.
-		if err == nil || operation.State.Final() && kindOf(err) == "" {
+		if err == nil || isStopped(err) || operation.State.Final() && kindOf(err) == "" {
 			continue
 		}
 		failures = append(failures, fmt.Errorf("operation %s: %w", id, err))
@@ -310,11 +332,15 @@ func (s *Service) advanceCustomer(ctx context.Context, lease OperationLease) out
 	var unknown error
 	if s.mayRepeat(lease) {
 		// The same key returns the same customer, without the delay of a search.
-		customer, err := s.provider.CreateCustomer(ctx, CustomerRequest{Operation: id})
+		var customer Customer
+		err := s.maySell(ctx)
+		if err == nil {
+			customer, err = s.provider.CreateCustomer(ctx, CustomerRequest{Operation: id})
+		}
 		if err == nil {
 			return succeeded(customer)
 		}
-		if lease.First || kindOf(err) != ProviderAmbiguous {
+		if lease.First || kindOf(err) != ProviderAmbiguous && !isStopped(err) {
 			// Never failed for good, since a subject has only this one operation.
 			return s.later(lease, err, kindOf(err) != ProviderAmbiguous)
 		}
@@ -387,13 +413,17 @@ func (s *Service) advanceCheckout(ctx context.Context, lease OperationLease) out
 
 	// From here on no customer can pay for an earlier attempt: its page would have
 	// been found, and its address was never given to anyone.
-	if offer, ok := s.bindings.catalog.Offer(operation.Offer); !ok || offer.Archived || s.bindings.prices[offer.Key] != operation.PriceID {
-		return failed(codeOfferUnavailable)
-	}
 	observedAt := s.clock.Now()
 	subscriptions, err := s.provider.Subscriptions(ctx, customerID)
 	if err != nil {
 		return s.refused(lease, err)
+	}
+	// Before the verdict too, which a configuration that nobody verified must not give.
+	if err := s.maySell(ctx); err != nil {
+		return s.later(lease, err, true)
+	}
+	if offer, ok := s.bindings.catalog.Offer(operation.Offer); !ok || offer.Archived || s.bindings.prices[offer.Key] != operation.PriceID {
+		return failed(codeOfferUnavailable)
 	}
 	access, err := Evaluate(s.bindings, Observation{
 		Namespace: s.bindings.namespace, CustomerID: customerID, ObservedAt: observedAt, Subscriptions: subscriptions,
@@ -477,6 +507,10 @@ func codeOf(err error) string {
 			return codeConflict
 		case errors.Is(err, ErrSetupMismatch):
 			return codeUnboundPrice
+		case errors.Is(err, ErrSalesSuspended):
+			return codeSalesSuspended
+		case errors.Is(err, ErrNotActivated):
+			return codeNotActivated
 		case errors.Is(err, ErrInvalidObservation), errors.Is(err, ErrInvalidRequest):
 			return codeInvalid // a clock that went back, or a bug
 		}

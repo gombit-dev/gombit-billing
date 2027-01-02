@@ -16,11 +16,18 @@ import (
 // activationStore is the part of a Store that activation and the Portal use.
 type activationStore struct {
 	billing.Store // panics on anything else
+	namespace     billing.Namespace
 	offers        []billing.OfferBinding
 	checks        []billing.ActivationCheck
 	customers     map[billing.SubjectRef]string
 	err           error
 	saveErr       error // only of SaveOffers
+}
+
+func (s *activationStore) Namespace() billing.Namespace { return s.namespace }
+
+func (*activationStore) Sales(context.Context) (billing.SalesState, error) {
+	return billing.SalesState{}, nil
 }
 
 func (s *activationStore) OfferBindings(context.Context) ([]billing.OfferBinding, error) {
@@ -70,7 +77,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{store: &activationStore{}, clock: billingtest.NewClock(observedAt)}
+	f := &fixture{store: &activationStore{namespace: namespace}, clock: billingtest.NewClock(observedAt)}
 	f.provider = billingtest.NewProvider(f.clock)
 	f.provider.SetSetup(validSetup())
 	f.config = billing.Config{
@@ -248,14 +255,16 @@ func TestActivation_IsBoundToTheConfiguration(t *testing.T) {
 		change func(*fixture)
 		valid  bool
 	}{
-		"nothing":               {func(f *fixture) { f.config.Bindings = rebind(t, namespace, validCatalog, "price_year") }, true},
-		"label":                 {func(f *fixture) { f.config.Bindings = rebind(t, namespace, label, "price_year") }, true},
-		"limit":                 {func(f *fixture) { f.config.Bindings = rebind(t, namespace, feature, "price_year") }, true},
-		"order":                 {func(f *fixture) { f.config.Bindings = rebind(t, namespace, order, "price_year") }, true},
-		"return URL":            {func(f *fixture) { f.config.PortalReturnURL = "https://app.example/other" }, true},
-		"price":                 {func(f *fixture) { f.config.Bindings = rebind(t, namespace, validCatalog, "price_2") }, false},
-		"amount":                {func(f *fixture) { f.config.Bindings = rebind(t, namespace, amount, "price_year") }, false},
-		"account":               {func(f *fixture) { f.config.Bindings = rebind(t, other, validCatalog, "price_year") }, false},
+		"nothing":    {func(f *fixture) { f.config.Bindings = rebind(t, namespace, validCatalog, "price_year") }, true},
+		"label":      {func(f *fixture) { f.config.Bindings = rebind(t, namespace, label, "price_year") }, true},
+		"limit":      {func(f *fixture) { f.config.Bindings = rebind(t, namespace, feature, "price_year") }, true},
+		"order":      {func(f *fixture) { f.config.Bindings = rebind(t, namespace, order, "price_year") }, true},
+		"return URL": {func(f *fixture) { f.config.PortalReturnURL = "https://app.example/other" }, true},
+		"price":      {func(f *fixture) { f.config.Bindings = rebind(t, namespace, validCatalog, "price_2") }, false},
+		"amount":     {func(f *fixture) { f.config.Bindings = rebind(t, namespace, amount, "price_year") }, false},
+		"account": {func(f *fixture) {
+			f.config.Bindings, f.store.namespace = rebind(t, other, validCatalog, "price_year"), other
+		}, false},
 		"key or Portal setting": {func(f *fixture) { f.provider.SetFingerprint("rotated") }, false},
 	} {
 		f := newFixture(t)

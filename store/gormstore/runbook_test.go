@@ -27,6 +27,7 @@ func (s *shop) backup(t testing.TB) (restore func()) {
 		rows[gormstore.Subscription](t, s.env, "id"), rows[gormstore.Access](t, s.env, "subject_id"),
 		rows[gormstore.Operation](t, s.env, "id"), rows[gormstore.InboxEvent](t, s.env, "id"),
 		rows[gormstore.AuditEntry](t, s.env, "id"), rows[gormstore.Activation](t, s.env, "id"),
+		rows[gormstore.SalesChange](t, s.env, "id"),
 	}
 	want := snapshot(t, s.env)
 	return func() {
@@ -58,7 +59,7 @@ func (s *shop) settle(t testing.TB) {
 		if _, err := s.ReconcileDue(ctx, 100); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.RecoverOperations(ctx, 100); err != nil && !errors.Is(err, billing.ErrNotActivated) {
+		if _, err := s.RecoverOperations(ctx, 100); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,13 +129,13 @@ func TestRunbook_RestoreABackup(t *testing.T) {
 		if err := s.CheckActivation(ctx); err != nil {
 			t.Fatalf("a restored database should still be activated, which is the danger: %v", err)
 		}
-		if err := s.Deactivate(ctx, operator); err != nil {
+		if err := s.SuspendSales(ctx, operator); err != nil {
 			t.Fatal(err)
 		}
 		// The new customer is unknown now. Selling would make a second subscription.
 		for _, id := range []string{"new", "returning"} {
 			_, err := s.Checkout(ctx, billing.Purchase{Subject: ref(id), Offer: monthly, RequestKey: "click-3"})
-			wantErr(t, err, billing.ErrNotActivated)
+			wantErr(t, err, billing.ErrSalesSuspended)
 		}
 		if n := must[int](t)(s.ReconcileAll(ctx)); n != 3 {
 			t.Errorf("ReconcileAll = %d, want all linked customers", n)
@@ -160,7 +161,7 @@ func TestRunbook_RestoreABackup(t *testing.T) {
 		}
 		subscribe(added, "sub_new", billing.StatusCanceled)
 		s.clock.Advance(time.Second)
-		if err := s.Activate(ctx, operator); err != nil {
+		if err := s.ResumeSales(ctx, operator); err != nil {
 			t.Fatal(err)
 		}
 		_, err := s.Checkout(ctx, billing.Purchase{Subject: ref("returning"), Offer: monthly, RequestKey: "click-3"})

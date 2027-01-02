@@ -57,7 +57,8 @@ that operators must convert them to read them.
 `A`, or two Stripe IDs that differ in case.
 
 **Rows carry their namespace, and foreign keys include it.** A child row cannot
-refer to a subject of another merchant account, mode or application. Nothing
+refer to a subject of another merchant account, mode or application. `billing.New` refuses a
+store whose namespace is not that of the bindings with `ErrNamespaceMismatch`. Nothing
 cascades: deleting a subject with billing history fails.
 
 **Migrations stay with the application.** `gormstore.Models()` lists the tables for

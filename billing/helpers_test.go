@@ -32,6 +32,7 @@ const validCatalog = `{
 var (
 	observedAt = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	periodEnd  = observedAt.Add(20 * 24 * time.Hour)
+	lastPeriod = observedAt.Add(-10 * 24 * time.Hour) // when it ended, and this one started
 	namespace  = billing.Namespace{Provider: "stripe", Account: "acct_1", Mode: billing.ModeTest, App: "projects"}
 )
 

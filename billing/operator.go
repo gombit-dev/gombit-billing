@@ -40,22 +40,21 @@ type SubjectProblem struct {
 	Reason      AccessReason
 	Quarantined bool
 	// Lapsed is set if a paid plan ended because Billing could not confirm it in time.
-	Lapsed    bool
-	Failures  int    // since the last success
-	ErrorCode string // of the last failure
-	NextSync  time.Time
+	Lapsed bool
+	// Unconfirmed is set if the provider shows no payment for an active subscription.
+	Unconfirmed bool
+	Failures    int    // since the last success
+	ErrorCode   string // of the last failure
+	NextSync    time.Time
 }
 
 // Health counts what an operator should know about. It names no customer.
 type Health struct {
-	// Due counts the events and subjects whose time has come, and DueSince is how long the
-	// oldest has waited. It stays close to now while Service.Run is running somewhere.
+	// Due counts the events, subjects and operations whose time has come, and DueSince is
+	// how long the oldest has waited. It stays close to now while Service.Run is running
+	// somewhere.
 	Due      int
 	DueSince time.Time
-	// DueOperations are interrupted or open checkouts and customers whose time has come.
-	// They wait while the configuration is not activated.
-	DueOperations      int
-	DueOperationsSince time.Time
 	// DeadEvents are those that Billing gave up, except for UnlinkedEvents, which belong
 	// to customers that Billing did not create.
 	DeadEvents     int
@@ -68,6 +67,9 @@ type Health struct {
 	FailingSubjects int
 	// LapsedSubjects lost a paid plan because Billing could not confirm it in time.
 	LapsedSubjects int
+	// UnconfirmedSubjects have an active subscription, and the provider shows no payment for
+	// it. They are on the default plan.
+	UnconfirmedSubjects int
 }
 
 // Release is the end of a quarantine.
