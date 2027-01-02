@@ -357,6 +357,40 @@ func TestEvaluate_Switch(t *testing.T) {
 	}
 }
 
+// A switch to another interval starts a new period at once. If it is not paid, the longer period
+// that was bought before still counts to its own end.
+func TestEvaluate_IntervalSwitchKeepsWhatWasPaid(t *testing.T) {
+	paidThrough := periodEnd.AddDate(0, 9, 0)
+	cancelAt := periodEnd.AddDate(0, 2, 0)
+	for name, test := range map[string]struct {
+		change func(*billing.Subscription)
+		at     time.Time
+		until  time.Time // zero if the plan is free
+	}{
+		"right after it": {nil, observedAt, paidThrough},
+		"a month later": {func(s *billing.Subscription) {
+			s.Items[0].PeriodStart, s.Items[0].PeriodEnd = periodEnd, periodEnd.AddDate(0, 1, 0)
+		}, periodEnd.Add(time.Hour), paidThrough},
+		"at the end":               {func(s *billing.Subscription) { s.Items[0].PeriodEnd = paidThrough.Add(time.Hour) }, paidThrough, time.Time{}},
+		"ends with the new period": {func(s *billing.Subscription) { s.CancelAtPeriodEnd = true }, observedAt, periodEnd},
+		"ends on a day":            {func(s *billing.Subscription) { s.CancelAt = cancelAt }, observedAt, cancelAt},
+		// The same price for a shorter period: Stripe has taken the rest back.
+		"no switch": {func(s *billing.Subscription) { s.Items[0].PriceID = "price_legacy" }, observedAt, periodEnd},
+	} {
+		s := eligible()
+		s.LatestInvoice, s.Items[0].Paid = billing.InvoiceFailed, billing.PaidPeriod{PriceID: "price_legacy", Through: paidThrough}
+		if test.change != nil {
+			test.change(&s)
+		}
+		observation := observe(s)
+		observation.ObservedAt = test.at
+		access := evaluate(t, observation)
+		if !access.PaidThrough.Equal(test.until) || (access.Plan == "legacy") == test.until.IsZero() || !access.GraceUntil.IsZero() {
+			t.Errorf("%s: access = %+v, want it paid through %v", name, access, test.until)
+		}
+	}
+}
+
 // Every combination of the eligibility facts: only the one where all hold pays off.
 func TestEvaluate_PaidAccessNeedsEveryFact(t *testing.T) {
 	bindings := mustBindings(t)

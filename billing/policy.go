@@ -188,7 +188,12 @@ func decide(access Access, bindings *Bindings, s Subscription) Access {
 
 // grant decides how long the payment of item lasts. Nothing but item.Paid moves PaidThrough.
 func grant(access Access, plan PlanKey, s Subscription, item SubscriptionItem) Access {
-	paidThrough := earliest(item.Paid.Through, item.PeriodEnd).UTC()
+	paidThrough := item.Paid.Through.UTC()
+	// The period of another price says nothing about this payment: a switch from a year to a month
+	// that is not paid leaves the year.
+	if s.CancelAtPeriodEnd || item.Paid.PriceID == item.PriceID {
+		paidThrough = earliest(paidThrough, item.PeriodEnd.UTC())
+	}
 	grace := graceUntil(s, item, paidThrough)
 	if !s.CancelAt.IsZero() {
 		paidThrough = earliest(paidThrough, s.CancelAt.UTC())

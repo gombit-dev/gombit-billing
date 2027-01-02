@@ -41,6 +41,10 @@ These are assumptions about Stripe that stripe-mock cannot confirm:
 - whether canceling in the Portal sets `cancel_at` or `cancel_at_period_end`;
 - the state after a switch whose payment fails, and after one in the hour before a renewal is
   charged;
+- whether the credit for a period that nobody has paid for can settle a later invoice, which
+  Billing would take for a payment. `TestSandboxCarriedCredit` fails if it can, and
+  [ADR-008](adr/008-proof-of-payment.md#open-question-credit-for-time-that-nobody-has-paid-for)
+  says what follows from that;
 - what Stripe lists for a deleted customer;
 - whether an account with [Managed Payments](https://docs.stripe.com/payments/managed-payments/set-up)
   uses them for a Checkout session that does not mention them. Then Billing has to turn them off.

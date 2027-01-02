@@ -32,8 +32,10 @@ earlier period is paid.
 
 **The plan is the one that was paid for.** After a switch, Stripe shows the new price at once.
 As long as the subscription is `active` and the invoice of the switch is not paid, the customer
-keeps the old plan until its paid period ends, and does not get the new one. If Stripe makes the
-subscription `past_due`, the customer has the default plan.
+keeps the old plan until its paid period ends, and does not get the new one. That period is the
+one that was paid: after a failed switch from a year to a month, the rest of the year still counts,
+although the item's period is a month now. If Stripe makes the subscription `past_due`, the
+customer has the default plan.
 
 **The invoice of a switch proves only the difference.** It credits the rest of the old price, which
 Stripe has invoiced and not necessarily received. So it counts only if an earlier paid invoice
@@ -74,6 +76,23 @@ minutes until the invoice is paid, has failed, or the grace is over.
 
 `billing_access` gets `grace_until`. Existing rows have none, which is the strict rule, until
 the next reconciliation.
+
+## Open question: credit for time that nobody has paid for
+
+If a switch costs less than it credits, Stripe keeps the rest as the customer's balance and settles
+later invoices with it. It also credits time whose invoice is still unpaid (S34). Such a later
+invoice is `paid` and contains no credit, so **Billing would count it as evidence**, although no
+money has come in.
+
+The way we know for a customer to get there is a switch to a cheaper price in the hour before a
+renewal is charged. The Portal does not offer a switch once the charge has failed, but somebody
+with access to the Dashboard or the API can make one. Whether the credit is left for a later invoice
+in the first case is not documented: Stripe may use it for the unpaid renewal first.
+`TestSandboxCarriedCredit` tries both with the real Stripe.
+
+Until that has run, this is a possibility and not a known defect, and v0.1 does not keep a ledger
+of its own because of it. If the first case fails, v0.1.0 waits for a fix. If only the second one
+does, the maintainer decides whether a warning in the operations guide is enough.
 
 ## Consequences
 

@@ -346,14 +346,14 @@ func TestSandboxLife(t *testing.T) {
 	}
 }
 
-// subscriber is a customer with a monthly subscription at the real Stripe, on a test clock.
+// subscriber is a customer with a subscription at the real Stripe, on a test clock.
 type subscriber struct {
 	*sandbox
 	provider        *stripe.Provider
 	clock, customer string
 }
 
-func (s *sandbox) subscribe() *subscriber {
+func (s *sandbox) subscribe(price string) *subscriber {
 	s.t.Helper()
 	provider, err := stripe.New(stripe.Config{
 		Namespace: billing.Namespace{Provider: "stripe", Account: s.setting("ACCOUNT"), Mode: billing.ModeTest, App: "saas"},
@@ -366,7 +366,7 @@ func (s *sandbox) subscribe() *subscriber {
 	c := &subscriber{sandbox: s, provider: provider, clock: "/v1/test_helpers/test_clocks/" + id}
 	s.t.Cleanup(func() { s.remove(c.clock) }) // with its customer
 	c.customer = s.call("POST", "/v1/customers", "test_clock="+id).id()
-	s.call("POST", "/v1/subscriptions", "customer="+c.customer, "items[0][price]="+s.setting("PRICE"),
+	s.call("POST", "/v1/subscriptions", "customer="+c.customer, "items[0][price]="+price,
 		"default_payment_method="+c.card("pm_card_visa"))
 	return c
 }
@@ -399,6 +399,20 @@ func (c *subscriber) raw() object {
 	return object(list[0].(map[string]any))
 }
 
+// decline gives the subscription a card that Stripe refuses to charge.
+func (c *subscriber) decline() {
+	c.t.Helper()
+	c.call("POST", "/v1/subscriptions/"+c.raw().id(), "default_payment_method="+c.card("pm_card_chargeCustomerFail"))
+}
+
+// switchTo changes the price in the way the Portal is configured to.
+func (c *subscriber) switchTo(price string) {
+	c.t.Helper()
+	found := c.raw()
+	item := object(found["items"].(map[string]any)["data"].([]any)[0].(map[string]any)).id()
+	c.call("POST", "/v1/subscriptions/"+found.id(), "items[0][id]="+item, "items[0][price]="+price, "proration_behavior=always_invoice")
+}
+
 // look returns the item as the adapter sees it, and checks the rest of the subscription.
 func (c *subscriber) look(when string, status billing.SubscriptionStatus, invoice billing.InvoiceState) billing.SubscriptionItem {
 	c.t.Helper()
@@ -425,7 +439,8 @@ func (c *subscriber) wantPaid(when string, item billing.SubscriptionItem, price 
 // What docs/adr/008-proof-of-payment.md relies on around renewals, with Stripe's test clock.
 func TestSandboxRenewal(t *testing.T) {
 	s := newSandbox(t)
-	c, price := s.subscribe(), s.setting("PRICE")
+	price := s.setting("PRICE")
+	c := s.subscribe(price)
 
 	item := c.look("at the start", billing.StatusActive, billing.InvoicePaid)
 	first := item.PeriodEnd
@@ -441,8 +456,7 @@ func TestSandboxRenewal(t *testing.T) {
 	c.advance(first.Add(billing.RenewalGrace)) // long enough, or paying customers lose the plan
 	c.wantPaid("after the charge", c.look("after the charge", billing.StatusActive, billing.InvoicePaid), price, second)
 
-	subscription := "/v1/subscriptions/" + c.raw().id()
-	s.call("POST", subscription, "default_payment_method="+c.card("pm_card_chargeCustomerFail"))
+	c.decline()
 	c.advance(second.Add(time.Minute))
 	item = c.look("a minute after the next renewal", billing.StatusActive, billing.InvoicePending)
 	c.wantPaid("a minute after the next renewal", item, price, second)
@@ -459,22 +473,16 @@ func TestSandboxRenewal(t *testing.T) {
 // A switch to the annual price is settled first, and grants nothing if it cannot be.
 func TestSandboxSwitch(t *testing.T) {
 	s := newSandbox(t)
-	annual := s.setting("PRICE_ANNUAL")
-	switchTo := func(c *subscriber) {
-		t.Helper()
-		found := c.raw()
-		item := object(found["items"].(map[string]any)["data"].([]any)[0].(map[string]any)).id()
-		s.call("POST", "/v1/subscriptions/"+found.id(), "items[0][id]="+item, "items[0][price]="+annual, "proration_behavior=always_invoice")
-	}
+	monthly, annual := s.setting("PRICE"), s.setting("PRICE_ANNUAL")
 
-	c := s.subscribe()
-	switchTo(c)
+	c := s.subscribe(monthly)
+	c.switchTo(annual)
 	item := c.look("after the switch", billing.StatusActive, billing.InvoicePaid)
 	c.wantPaid("after the switch", item, annual, item.PeriodEnd)
 
-	c = s.subscribe()
-	s.call("POST", "/v1/subscriptions/"+c.raw().id(), "default_payment_method="+c.card("pm_card_chargeCustomerFail"))
-	switchTo(c)
+	c = s.subscribe(monthly)
+	c.decline()
+	c.switchTo(annual)
 	list, err := c.provider.Subscriptions(t.Context(), c.customer)
 	if err != nil || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
 		t.Fatalf("after the failed switch: %+v, %v", list, err)
@@ -485,15 +493,80 @@ func TestSandboxSwitch(t *testing.T) {
 	}
 
 	// The credit is for the new period, which nobody has paid for yet.
-	c = s.subscribe()
+	c = s.subscribe(monthly)
 	first := c.look("at the start", billing.StatusActive, billing.InvoicePaid).PeriodEnd
 	c.advance(first.Add(time.Minute))
-	switchTo(c)
+	c.switchTo(annual)
 	if list, err = c.provider.Subscriptions(t.Context(), c.customer); err != nil || len(list.Items) != 1 || len(list.Items[0].Items) != 1 {
 		t.Fatalf("after a switch before the renewal was charged: %+v, %v", list, err)
 	}
 	t.Logf("after a switch before the renewal was charged: %+v", list.Items[0])
-	c.wantPaid("after a switch before the renewal was charged", list.Items[0].Items[0], s.setting("PRICE"), first)
+	c.wantPaid("after a switch before the renewal was charged", list.Items[0].Items[0], monthly, first)
+}
+
+// A switch credits the rest of the old price even if nobody has paid for it, and Stripe settles
+// later invoices with what is left of the credit. The customer pays for one year here, and the card
+// is refused from then on. So nothing after that year may count as paid. If this fails, the open
+// question in docs/adr/008-proof-of-payment.md is a defect.
+func TestSandboxCarriedCredit(t *testing.T) {
+	for name, charged := range map[string]bool{
+		"before the renewal is charged": false, // what a customer can do in the Portal
+		"after the charge failed":       true,  // only with the API or the Dashboard: S34
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSandbox(t)
+			c := s.subscribe(s.setting("PRICE_ANNUAL"))
+			year := c.look("at the start", billing.StatusActive, billing.InvoicePaid).PeriodEnd
+			check := func(when string) {
+				t.Helper()
+				c.ledger(when)
+				list, err := c.provider.Subscriptions(t.Context(), c.customer)
+				if err != nil || !list.Complete {
+					t.Fatalf("%s: %+v, %v", when, list, err)
+				}
+				t.Logf("%s: %+v", when, list.Items)
+				for _, found := range list.Items {
+					for _, item := range found.Items {
+						if item.Paid.Through.After(year) {
+							t.Errorf("%s: %+v counts as paid, and the last payment was for the time until %s", when, item.Paid, year)
+						}
+					}
+				}
+			}
+
+			c.decline()
+			c.advance(year.Add(time.Minute))
+			if charged {
+				c.advance(year.Add(billing.RenewalGrace))
+				c.look("after the charge failed", billing.StatusPastDue, billing.InvoiceFailed)
+			}
+			c.switchTo(s.setting("PRICE"))
+			check("after the switch")
+			c.advance(year.Add(2 * billing.RenewalGrace))
+			check("after the renewal's invoice was due")
+			c.advance(year.AddDate(0, 1, 1)) // the monthly price is due again
+			check("a month later")
+			t.Logf("Stripe settled %d invoices without any money", c.ledger("at the end"))
+		})
+	}
+}
+
+// ledger logs the customer's credit and invoices. It returns how many invoices for a renewal were
+// settled without any money.
+func (c *subscriber) ledger(when string) int {
+	c.t.Helper()
+	c.t.Logf("%s: the customer's balance is %v", when, c.call("GET", "/v1/customers/"+c.customer)["balance"])
+	settled := 0
+	list, _ := c.call("GET", "/v1/invoices?limit=100&customer="+c.customer)["data"].([]any)
+	for _, entry := range list {
+		invoice := object(entry.(map[string]any))
+		c.t.Logf("%s: invoice %s (%v) is %v: total %v, paid %v, balance %v to %v", when, invoice.id(), invoice["billing_reason"],
+			invoice["status"], invoice["total"], invoice["amount_paid"], invoice["starting_balance"], invoice["ending_balance"])
+		if total, _ := invoice["total"].(float64); total > 0 && invoice["status"] == "paid" && invoice["amount_paid"] == 0.0 {
+			settled++
+		}
+	}
+	return settled
 }
 
 // remove deletes an object after the test's context has ended.
